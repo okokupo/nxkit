@@ -260,7 +260,7 @@ private struct Switch2TestView: View {
                     }
                 }
             }
-            Section("振动") {
+            Section {   // Section(title) { } + trailing footer: is not a real initializer: the first full iOS build of this view died on it (run 107, 2026-12-02)
                 Button("振动 0.5 秒") { dm_haptics_apple_test(0, 1, 0.3, 500) }
                 Button {
                 } label: {
@@ -269,6 +269,8 @@ private struct Switch2TestView: View {
                 .simultaneousGesture(DragGesture(minimumDistance: 0)
                     .onChanged { _ in if !holding { holding = true; dm_haptics_apple_test_hold(0, 1, 1, 0.3) } }
                     .onEnded { _ in if holding { holding = false; dm_haptics_apple_test_hold(0, 0, 0, 0) } })
+            } header: {
+                Text("振动")
             } footer: {
                 Text("走游戏同一条振动通道（Player 1，含 Switch 2 的蓝牙）；离开本页自动停止。")
             }
