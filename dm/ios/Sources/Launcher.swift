@@ -200,16 +200,27 @@ private struct Switch2TestView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var tick = 0
     @State private var holding = false
-    // (label, mask) in reading order; masks from switch2_proto.h, spelled as literals so no C enum import is needed
-    static let keys: [(String, UInt32)] = [
+    // (label, mask) in reading order; masks from switch2_proto.h, spelled as literals so no C enum import is needed.
+    // Model-specific keys (d-pad, C, the rail SL/SR) are added per pad from its caps (s2_caps in switch2_proto.h, via dm_s2_test_row.caps): the grid renders what the pad has, not a fixed one (work order batch 2, 2026-12-02)
+    static let baseKeys: [(String, UInt32)] = [
         ("Y", 0x1), ("X", 0x2), ("B", 0x4), ("A", 0x8),
         ("L", 0x400000), ("R", 0x40), ("ZL", 0x800000), ("ZR", 0x80),
         ("+", 0x200), ("−", 0x100), ("LS", 0x800), ("RS", 0x400),
-        ("↑", 0x20000), ("↓", 0x10000), ("←", 0x80000), ("→", 0x40000),
         ("C", 0x4000), ("HOME", 0x1000), ("截屏", 0x2000),
-        ("SL·L", 0x200000), ("SR·L", 0x100000), ("SR·R", 0x10), ("SL·R", 0x20),
-        ("左背键 GL", 0x2000000), ("右背键 GR", 0x1000000),
     ]
+    static let dpadKeys: [(String, UInt32)] = [("↑", 0x20000), ("↓", 0x10000), ("←", 0x80000), ("→", 0x40000)]
+    static let railLKeys: [(String, UInt32)] = [("SL·L", 0x200000), ("SR·L", 0x100000)]
+    static let railRKeys: [(String, UInt32)] = [("SR·R", 0x10), ("SL·R", 0x20)]
+    static let paddleKeys: [(String, UInt32)] = [("左背键 GL", 0x2000000), ("右背键 GR", 0x1000000)]
+    // caps bits (switch2_proto.h): 0x1 GL, 0x2 GR, 0x4 d-pad, 0x8 C, 0x10 rail L, 0x20 rail R
+    static func keys(_ caps: UInt32) -> [(String, UInt32)] {
+        var keys = baseKeys
+        if caps & 0x4 != 0 { keys += dpadKeys }
+        if caps & 0x8 != 0 { keys += [("C", 0x4000)] }
+        if caps & 0x10 != 0 { keys += railLKeys }
+        if caps & 0x20 != 0 { keys += railRKeys }
+        return keys
+    }
 
     var body: some View {
         List {
@@ -221,7 +232,7 @@ private struct Switch2TestView: View {
             ForEach(Array(pods().enumerated()), id: \.offset) { i, pad in
                 Section("手柄 \(i + 1) · \(pad.name) · 电量 \(pad.battery)mV · 掩码 \(String(format: "0x%08x", pad.buttons))") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 8)], spacing: 8) {
-                        ForEach(Self.keys, id: \.0) { key in
+                        ForEach(Self.keys(pad.caps), id: \.0) { key in
                             let on = pad.buttons & key.1 != 0
                             Text(key.0)
                                 .font(.caption.weight(.semibold)).monospacedDigit()
@@ -229,6 +240,19 @@ private struct Switch2TestView: View {
                                 .background(on ? AnyShapeStyle(.green.opacity(0.8)) : AnyShapeStyle(.gray.opacity(0.2)))
                                 .foregroundStyle(on ? .black : .primary)
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                    if pad.caps & 0x3 != 0 {   // the back paddles in their own row, only for pads that have them
+                        HStack(spacing: 8) {
+                            ForEach(Self.paddleKeys, id: \.0) { key in
+                                let on = pad.buttons & key.1 != 0
+                                Text(key.0)
+                                    .font(.caption.weight(.semibold)).monospacedDigit()
+                                    .frame(maxWidth: .infinity, minHeight: 34)
+                                    .background(on ? AnyShapeStyle(.green.opacity(0.8)) : AnyShapeStyle(.gray.opacity(0.2)))
+                                    .foregroundStyle(on ? .black : .primary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
                         }
                     }
                     HStack {
@@ -269,11 +293,11 @@ private struct Switch2TestView: View {
     }
 
     // One row per pad via the C flat snapshot (dm_switch2_test_rows): Swift cannot touch the transport's structs directly
-    private func pods() -> [(name: String, buttons: UInt32, lx: UInt16, ly: UInt16, rx: UInt16, ry: UInt16, battery: UInt16)] {
+    private func pods() -> [(name: String, buttons: UInt32, caps: UInt32, lx: UInt16, ly: UInt16, rx: UInt16, ry: UInt16, battery: UInt16)] {
         guard tick >= 0 else { return [] }   // depend on tick so SwiftUI re-reads every poll
-        var rows = (0..<8).map { _ in dm_s2_test_row(pid: 0, buttons: 0, lx: 0, ly: 0, rx: 0, ry: 0, battery_mv: 0) }
+        var rows = (0..<8).map { _ in dm_s2_test_row(pid: 0, buttons: 0, caps: 0, lx: 0, ly: 0, rx: 0, ry: 0, battery_mv: 0) }
         let n = dm_switch2_test_rows(&rows, Int32(rows.count))
-        return rows.prefix(Int(n)).map { r in (name(r.pid), r.buttons, r.lx, r.ly, r.rx, r.ry, r.battery_mv) }
+        return rows.prefix(Int(n)).map { r in (name(r.pid), r.buttons, r.caps, r.lx, r.ly, r.rx, r.ry, r.battery_mv) }
     }
 
     private func name(_ pid: UInt32) -> String {

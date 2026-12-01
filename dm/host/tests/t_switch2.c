@@ -259,6 +259,19 @@ int main(void) {
     setenv("DM_SW2_SEQ_MS", "0", 1);
     pad.pro.r.buttons = S2_GL; CHECK(s2_pad_input(&pad, &m, st) && m == (DM_BTN_A | DM_BTN_B));   // the beat off: all at once, as before
     unsetenv("DM_SW2_SEQ_MS"); setenv("DM_SW2_GL_1", "-", 1); setenv("DM_SW2_GL_2", "-", 1);
+
+    // Model capabilities (work order batch 2, 2026-12-02): the test page and the paddle menu render by s2_caps, not a fixed grid
+    CHECK(s2_caps(0x2069) == (S2_CAP_GL | S2_CAP_GR | S2_CAP_DPAD | S2_CAP_C));   // Pro Controller 2: the full set
+    CHECK(s2_caps(0x2073) == (S2_CAP_GL | S2_CAP_GR));                            // NSO GameCube: paddles, no d-pad, no C
+    CHECK(s2_caps(0x2067) == (S2_CAP_DPAD | S2_CAP_RAIL_L));                      // left Joy-Con 2: its d-pad and its rail keys
+    CHECK(s2_caps(0x2066) == (S2_CAP_C | S2_CAP_RAIL_R));                         // right Joy-Con 2: C and its rail keys
+    CHECK(s2_caps(0x1234) == (S2_CAP_GL | S2_CAP_GR | S2_CAP_DPAD | S2_CAP_C));   // an unknown pad: assume the full Pro set
+    CHECK(!(s2_caps(0x2073) & S2_CAP_DPAD) && !(s2_caps(0x2067) & S2_CAP_GL));    // paddles and d-pad never travel together on the models we know
+    // The paddle grammar grew with the menu (L/R and the d-pad): every string the menu offers maps, "-" is off, junk maps to nothing
+    CHECK(s2_paddle_key("L") == DM_BTN_L && s2_paddle_key("R") == DM_BTN_R);
+    CHECK(s2_paddle_key("LEFT") == DM_BTN_LEFT && s2_paddle_key("UP") == DM_BTN_UP && s2_paddle_key("RIGHT") == DM_BTN_RIGHT && s2_paddle_key("DOWN") == DM_BTN_DOWN);
+    CHECK(s2_paddle_key("-") == 0 && s2_paddle_key("") == 0 && s2_paddle_key("NOPE") == 0);
+
     printf("t_switch2: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

@@ -46,6 +46,23 @@ enum {
     S2_GR = 0x1000000, S2_GL = 0x2000000,
 };
 
+// What a controller model physically has, for the test page and the paddle menu (work order batch 2, 2026-12-02): the page renders rows by capability and the menu offers only keys the pad could press. GL/GR have no DM_BTN bit (they are the pad's own paddles), so they get their own bits.
+enum {
+    S2_CAP_GL = 1u << 0, S2_CAP_GR = 1u << 1,   // back paddles: the DM_SW2_GL_* / DM_SW2_GR_* mapping slots apply
+    S2_CAP_DPAD = 1u << 2,   // the report's d-pad bits are real keys on this model (a lone right Joy-Con 2 has none)
+    S2_CAP_C = 1u << 3,   // the C button (GameChat, not a game key: the test page lights it, the menu never maps it)
+    S2_CAP_RAIL_L = 1u << 4, S2_CAP_RAIL_R = 1u << 5,   // a Joy-Con 2 on its own carries its rail SL / SR
+};
+// A pad presenting as a model we do not know gets the full Pro set: most third-party pads present as a Pro Controller, and ones without paddles simply never report GL/GR
+static inline unsigned s2_caps(unsigned pid) {
+    switch (pid) {
+    case 0x2073: return S2_CAP_GL | S2_CAP_GR;                        // NSO GameCube: paddles, no d-pad, no C
+    case 0x2067: return S2_CAP_DPAD | S2_CAP_RAIL_L;                  // Joy-Con 2 left
+    case 0x2066: return S2_CAP_C | S2_CAP_RAIL_R;                     // Joy-Con 2 right
+    default: return S2_CAP_GL | S2_CAP_GR | S2_CAP_DPAD | S2_CAP_C;   // Pro Controller 2 and unknowns
+    }
+}
+
 static inline uint16_t s2_u16(const uint8_t *p) { return (uint16_t)(p[0] | (uint16_t)p[1] << 8); }
 static inline uint32_t s2_u32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static inline int16_t s2_s16(const uint8_t *p) { return (int16_t)s2_u16(p); }
@@ -176,6 +193,12 @@ static inline uint64_t s2_paddle_key(const char *v) {
     if (!strcmp(v, "MINUS")) return DM_BTN_MINUS;
     if (!strcmp(v, "LS")) return DM_BTN_LS;
     if (!strcmp(v, "RS")) return DM_BTN_RS;
+    if (!strcmp(v, "L")) return DM_BTN_L;
+    if (!strcmp(v, "R")) return DM_BTN_R;
+    if (!strcmp(v, "LEFT")) return DM_BTN_LEFT;
+    if (!strcmp(v, "UP")) return DM_BTN_UP;
+    if (!strcmp(v, "RIGHT")) return DM_BTN_RIGHT;
+    if (!strcmp(v, "DOWN")) return DM_BTN_DOWN;
     return 0;
 }
 static inline uint64_t s2_paddle(const char *env) {

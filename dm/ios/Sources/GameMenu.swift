@@ -48,10 +48,21 @@ private func gameMenuRow(_ m: LauncherModel, _ s: Setting) -> UIMenuElement {
         if fixed { a.subtitle = "Set in env.txt" }
         return a
     }
-    let options = s.options ?? []
+    // The Switch 2 paddle slots follow the pads actually connected (work order batch 2, 2026-12-02): only keys a connected pad could press, the d-pad group only for pads that have one. No pads: the profile's list, as before
+    let options: [[String]] = s.env.hasPrefix("DM_SW2_GL_") || s.env.hasPrefix("DM_SW2_GR_") ? paddleChoices(s.options ?? []) : (s.options ?? [])
     let current = options.first { $0[0] == now }?[1] ?? now
     let actions = options.map { o in UIAction(title: o[1], attributes: attributes, state: o[0] == now ? .on : .off) { _ in pick(o[0]) } }
     return UIMenu(title: s.label, subtitle: fixed ? "\(current), set in env.txt" : nil, options: .singleSelection, children: actions)
+}
+
+// Paddle-slot choices from what the connected Switch pads can press (dm_switch2_pads_caps): the same value strings the settings ship (s2_paddle_key in switch2_proto.h), so a saved choice keeps working when the pad changes
+private func paddleChoices(_ fallback: [[String]]) -> [[String]] {
+    let caps = dm_switch2_pads_caps()
+    guard caps != 0 else { return fallback }
+    var all: [(String, String)] = [("-", "Off"), ("A", "A"), ("B", "B"), ("X", "X"), ("Y", "Y"), ("L", "L"), ("R", "R"),
+                                   ("ZL", "ZL"), ("ZR", "ZR"), ("PLUS", "Plus"), ("MINUS", "Minus"), ("LS", "Left stick"), ("RS", "Right stick")]
+    if caps & 0x4 != 0 { all += [("LEFT", "D-pad left"), ("UP", "D-pad up"), ("RIGHT", "D-pad right"), ("DOWN", "D-pad down")] }   // S2_CAP_DPAD
+    return all.map { [$0, $1] }
 }
 
 // v20: a numeric setting's keypad dialog (DM_CHEAT_RES_VALUE). Non-blocking, straight on the main thread - unlike front_text_input,

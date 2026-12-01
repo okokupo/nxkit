@@ -849,12 +849,22 @@ int dm_switch2_test_rows(dm_s2_test_row *out, int cap) {
     int n = 0;
     for (s2_pad *d = dm_switch2_pads(); d && n < cap; d = d->next) {
         const s2_dev devs[3] = {d->st.pro, d->st.left, d->st.right};
-        unsigned buttons = 0;
-        for (int i = 0; i < 3; i++) if (devs[i].have) buttons |= devs[i].r.buttons;
+        unsigned buttons = 0, caps = 0;
+        for (int i = 0; i < 3; i++) if (devs[i].have) { buttons |= devs[i].r.buttons; caps |= s2_caps(devs[i].pid); }   // a Joy-Con pair shows both halves' keys
         const s2_dev *src = devs[0].have ? &devs[0] : devs[1].have ? &devs[1] : &devs[2];
-        out[n++] = (dm_s2_test_row){src->pid, buttons, src->r.lx, src->r.ly, src->r.rx, src->r.ry, src->r.battery_mv};
+        out[n++] = (dm_s2_test_row){src->pid, buttons, caps, src->r.lx, src->r.ly, src->r.rx, src->r.ry, src->r.battery_mv};
     }
     return n;
+}
+
+// The in-game menu's paddle rows (GameMenu.swift): what the connected pads can press, ORed across every device of every pad
+uint64_t dm_switch2_pads_caps(void) {
+    uint64_t caps = 0;
+    for (s2_pad *d = dm_switch2_pads(); d; d = d->next) {
+        const s2_dev devs[3] = {d->st.pro, d->st.left, d->st.right};
+        for (int i = 0; i < 3; i++) if (devs[i].have) caps |= s2_caps(devs[i].pid);
+    }
+    return caps;
 }
 
 UIView *dm_gamepad_view(CGRect frame) { DmGamepad *v = [[DmGamepad alloc] initWithFrame:frame]; g_view = v; return v; }

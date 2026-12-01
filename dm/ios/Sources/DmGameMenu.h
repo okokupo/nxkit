@@ -2,6 +2,7 @@
 // settings the running game takes at once (front_ios.m dm_setting_live); the other settings stay on the settings screen before the game starts.
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -15,8 +16,9 @@ bool dm_setting_live(const char *env, const char *value);   // front_ios.m: valu
 void dm_switch2_ensure_started(void);   // DmGamepad.m: starts the Switch 2 BLE transport once; the launcher calls it so a pad pairs before the game starts
 
 // Switch 2 test view (Launcher.swift): a flat pad snapshot so Swift needs no C struct access
-typedef struct dm_s2_test_row { unsigned pid, buttons; unsigned short lx, ly, rx, ry, battery_mv; } dm_s2_test_row;
+typedef struct dm_s2_test_row { unsigned pid, buttons, caps; unsigned short lx, ly, rx, ry, battery_mv; } dm_s2_test_row;
 int dm_switch2_test_rows(dm_s2_test_row *out, int cap);   // DmGamepad.m: fills up to cap rows, returns the pad count
+uint64_t dm_switch2_pads_caps(void);   // DmGamepad.m: what the connected pads can press (s2_caps ORed across every device), 0 = none; the in-game menu's paddle rows offer only these
 
 // The Switch 2 test view's rumble (haptics_apple.m): a pulse or hold-to-rumble through the player's real route
 void dm_haptics_apple_test(int p, float lo, float hi, int ms);
