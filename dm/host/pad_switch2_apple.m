@@ -563,7 +563,7 @@ static void s2_rumble_timer(void) {
 
 // The in-game menu changed a paddle slot or combo: put the new value back into the environment and re-log the mapping (s2_paddle_keys reads the envs at every report, so nothing else to refresh)
 void dm_switch2_paddle_live(const char *env, const char *value) {
-    if (!strncmp(env, "DM_SW2_GL", 9)) {   // the fixed slots DM_SW2_GL_1..3 and the menu's combos DM_SW2_GLC_1..8 (GR the same)
+    if (!strncmp(env, "DM_SW2_GL", 9) || !strncmp(env, "DM_SW2_GR", 9)) {   // the fixed slots DM_SW2_GL_1..3 / DM_SW2_GR_1..3 and the menu's combos DM_SW2_GLC_1..8 / DM_SW2_GRC_1..8
         setenv(env, value ? value : "-", 1);
         LOG("[sw2] %s = %s (in-game menu)", env, value && *value != '-' ? value : "off");
         return;
