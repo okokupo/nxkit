@@ -199,6 +199,7 @@ public func dmShowLauncher(_ viewController: UnsafeMutableRawPointer, _ done: @c
 private struct Switch2TestView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var tick = 0
+    @State private var holding = false
     // (label, mask) in reading order; masks from switch2_proto.h, spelled as literals so no C enum import is needed
     static let keys: [(String, UInt32)] = [
         ("Y", 0x1), ("X", 0x2), ("B", 0x4), ("A", 0x8),
@@ -235,6 +236,18 @@ private struct Switch2TestView: View {
                     }
                 }
             }
+            Section("振动") {
+                Button("振动 0.5 秒") { dm_haptics_apple_test(0, 1, 0.3, 500) }
+                Button {
+                } label: {
+                    Text(holding ? "松手停止…" : "按住振动").frame(maxWidth: .infinity)
+                }
+                .simultaneousGesture(DragGesture(minimumDistance: 0)
+                    .onChanged { _ in if !holding { holding = true; dm_haptics_apple_test_hold(0, 1, 1, 0.3) } }
+                    .onEnded { _ in if holding { holding = false; dm_haptics_apple_test_hold(0, 0, 0, 0) } })
+            } footer: {
+                Text("走游戏同一条振动通道（Player 1，含 Switch 2 的蓝牙）；离开本页自动停止。")
+            }
         }
         .navigationTitle("手柄测试").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } } }
@@ -242,6 +255,7 @@ private struct Switch2TestView: View {
         .task {
             while !Task.isCancelled { tick += 1; try? await Task.sleep(for: .milliseconds(100)) }
         }
+        .onDisappear { dm_haptics_apple_test_off(0) }   // leaving the page stops the test rumble even if a finger missed the release
     }
 
     private func stickView(_ label: String, _ x: UInt16, _ y: UInt16) -> some View {
@@ -278,9 +292,9 @@ private struct Switch2TestSection: View {
     var body: some View {
         Section {
             Button("Switch 2 手柄测试") { testing = true }
+                .sheet(isPresented: $testing) { NavigationStack { Switch2TestView() } }   // on the button, not the Section: a Section's modifiers reach every row, and one tap presented one per row (the folder picker's lesson above)
         } footer: {
             Text("免进游戏：实时点亮每个按键、摇杆和背键（GL/GR）。")
         }
-        .sheet(isPresented: $testing) { NavigationStack { Switch2TestView() } }
     }
 }

@@ -14,6 +14,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
+#include <time.h>
 #include "dm_input.h"
 
 #define S2_COMPANY_ID 0x0553
@@ -151,10 +152,16 @@ static inline void s2_cal_apply(const s2_cal *c, uint16_t rawx, uint16_t rawy, f
 // Player LED patterns of the console for players 1..8
 static const uint8_t s2_led_pattern[8] = {0x01, 0x03, 0x07, 0x0F, 0x09, 0x05, 0x0D, 0x06};
 
+// One back paddle's sequencer (Chen's request 2026-12-01): a paddle's mapped keys went down all on the
+// same frame, which wedges games that see the chord; now they go down in slot order a beat apart and
+// come up in reverse. DM_SW2_SEQ_MS is the beat in ms (default 60, 0 = the old all-at-once). The state
+// rides on the pad, and s2_buttons reads it at every report, so nothing else to refresh.
+typedef struct { int held, n, pressed; uint64_t key[3], next_ms; } s2_paddle_seq;
+
 // ---- One controller (one Bluetooth device) and the pad a player holds (one or two of them) ----
 
 typedef struct { int have; uint16_t pid; s2_report r; s2_cal cal[2]; } s2_dev;   // cal[0]: the first stick slot (a Joy-Con's only stick), cal[1]: the second (Pro Controller 2's right stick)
-typedef struct { s2_dev pro, left, right; } s2_pad_state;                       // a Pro Controller 2 in pro, or Joy-Con 2s in left / right
+typedef struct { s2_dev pro, left, right; s2_paddle_seq gl_seq, gr_seq; } s2_pad_state;   // a Pro Controller 2 in pro, or Joy-Con 2s in left / right
 
 // One back paddle's slots (DM_SW2_GL_1/2/3, DM_SW2_GR_1/2/3): a paddle presses all its mapped buttons at once, so any combination is assignable. Each slot holds a button letter ("A", "ZR", ... or "-" = off), as the settings choices write them.
 static inline uint64_t s2_paddle_key(const char *v) {
@@ -180,8 +187,40 @@ static inline uint64_t s2_paddle(const char *env) {
     return m;
 }
 
+static inline uint64_t s2_seq_now(void) {   // ISO C only: this header stays platform-free (tests/t_switch2.c)
+    struct timespec ts;
+    return timespec_get(&ts, TIME_UTC) == TIME_UTC ? (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000 : 0;
+}
+
+// One paddle's mask for this report: while held, the snapshot steps down from the first slot; released, it steps back up in reverse
+static inline uint64_t s2_paddle_seq_step(s2_paddle_seq *s, const char *env, int down) {
+    const char *e = getenv("DM_SW2_SEQ_MS");
+    uint64_t beat = e ? strtoull(e, NULL, 10) : 60, now;
+    if (!beat) {   // the beat off: every mapped key at once, as before
+        s->held = down; s->pressed = 0;
+        return s2_paddle(env);
+    }
+    now = s2_seq_now();
+    if (down && !s->held) {   // pressed: snapshot the slots in order and start stepping down
+        s->held = 1; s->n = 0; s->pressed = 0; s->next_ms = now;
+        for (int i = 1; i <= 3; i++) {
+            char name[64]; snprintf(name, sizeof name, "%s_%d", env, i);
+            uint64_t k = s2_paddle_key(getenv(name));
+            if (k && s->n < 3) s->key[s->n++] = k;
+        }
+    } else if (!down && s->held) {   // released: step back up from the last
+        s->held = 0; s->next_ms = now;
+    }
+    while (s->held && s->pressed < s->n && now >= s->next_ms) { s->pressed++; s->next_ms = now + beat; }
+    while (!s->held && s->pressed > 0 && now >= s->next_ms) { s->pressed--; s->next_ms = now + beat; }
+    uint64_t m = 0;
+    for (int i = 0; i < s->pressed; i++) m |= s->key[i];
+    return m;
+}
+
 // A device's own buttons as NpadButtons. A Joy-Con held on its own (alone: 1) is used sideways, so its rail buttons are the shoulder buttons and its stick the left stick.
-static inline uint64_t s2_buttons(uint32_t b, int joycon, int alone) {
+// gl/gr are the pad's paddle sequencers, or NULL for the old all-at-once; the pad's input path passes them.
+static inline uint64_t s2_buttons_seq(uint32_t b, int joycon, int alone, s2_paddle_seq *gl, s2_paddle_seq *gr) {
     uint64_t m = 0;
     if (b & S2_A) m |= DM_BTN_A; if (b & S2_B) m |= DM_BTN_B; if (b & S2_X) m |= DM_BTN_X; if (b & S2_Y) m |= DM_BTN_Y;
     if (b & S2_L) m |= DM_BTN_L; if (b & S2_R) m |= DM_BTN_R; if (b & S2_ZL) m |= DM_BTN_ZL; if (b & S2_ZR) m |= DM_BTN_ZR;
@@ -191,28 +230,32 @@ static inline uint64_t s2_buttons(uint32_t b, int joycon, int alone) {
         if (b & (S2_SL_L | S2_SL_R)) m |= DM_BTN_L;
         if (b & (S2_SR_L | S2_SR_R)) m |= DM_BTN_R;
     }
-    if (b & S2_GL) m |= s2_paddle("DM_SW2_GL");   // the back paddles: hardware reports them, the console maps them; we offer free mapping
-    if (b & S2_GR) m |= s2_paddle("DM_SW2_GR");
+    if (gl) m |= s2_paddle_seq_step(gl, "DM_SW2_GL", (b & S2_GL) != 0);   // the back paddles: hardware reports them, the console maps them; we offer free mapping. The sequencer steps on every report, down or not, so the release staggers too
+    else if (b & S2_GL) m |= s2_paddle("DM_SW2_GL");
+    if (gr) m |= s2_paddle_seq_step(gr, "DM_SW2_GR", (b & S2_GR) != 0);
+    else if (b & S2_GR) m |= s2_paddle("DM_SW2_GR");
     return m;
 }
+
+static inline uint64_t s2_buttons(uint32_t b, int joycon, int alone) { return s2_buttons_seq(b, joycon, alone, NULL, NULL); }
 
 #define S2_DEADZONE 40.f   // raw counts around the centre
 
 // The pad's buttons and sticks (-32767..32767, y up): a Pro Controller 2's as they are; two Joy-Cons together are a Pro Controller (the left's stick is the left stick, the
 // right's the right stick); one Joy-Con alone is used sideways. Returns 0 when the pad holds no controller.
-static inline int s2_pad_input(const s2_pad_state *p, uint64_t *buttons, int32_t st[4]) {
+static inline int s2_pad_input(s2_pad_state *p, uint64_t *buttons, int32_t st[4]) {   // non-const: the paddle sequencers advance with the report
     float x, y; uint64_t m = 0; st[0] = st[1] = st[2] = st[3] = 0;
 #define STICK(i, dev, c, rx_, ry_) do { s2_cal_apply(&(dev)->cal[c], rx_, ry_, S2_DEADZONE, &x, &y); st[i] = (int32_t)lrintf(x * DM_STICK_MAX); st[(i) + 1] = (int32_t)lrintf(y * DM_STICK_MAX); } while (0)
     if (p->pro.have) {
-        m = s2_buttons(p->pro.r.buttons, 0, 0);
+        m = s2_buttons_seq(p->pro.r.buttons, 0, 0, &p->gl_seq, &p->gr_seq);
         STICK(0, &p->pro, 0, p->pro.r.lx, p->pro.r.ly); STICK(2, &p->pro, 1, p->pro.r.rx, p->pro.r.ry);
     } else if (p->left.have && p->right.have) {
-        m = s2_buttons(p->left.r.buttons, 1, 0) | s2_buttons(p->right.r.buttons, 1, 0);
+        m = s2_buttons_seq(p->left.r.buttons, 1, 0, &p->gl_seq, &p->gr_seq) | s2_buttons_seq(p->right.r.buttons, 1, 0, &p->gl_seq, &p->gr_seq);
         STICK(0, &p->left, 0, p->left.r.lx, p->left.r.ly); STICK(2, &p->right, 0, p->right.r.rx, p->right.r.ry);
     } else if (p->left.have) {
-        m = s2_buttons(p->left.r.buttons, 1, 1); STICK(0, &p->left, 0, p->left.r.lx, p->left.r.ly);
+        m = s2_buttons_seq(p->left.r.buttons, 1, 1, &p->gl_seq, &p->gr_seq); STICK(0, &p->left, 0, p->left.r.lx, p->left.r.ly);
     } else if (p->right.have) {
-        m = s2_buttons(p->right.r.buttons, 1, 1); STICK(0, &p->right, 0, p->right.r.rx, p->right.r.ry);   // sideways, its stick is the left stick
+        m = s2_buttons_seq(p->right.r.buttons, 1, 1, &p->gl_seq, &p->gr_seq); STICK(0, &p->right, 0, p->right.r.rx, p->right.r.ry);   // sideways, its stick is the left stick
     } else return 0;
 #undef STICK
     *buttons = m;

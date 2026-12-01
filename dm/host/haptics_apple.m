@@ -459,6 +459,45 @@ static void suspend(unsigned reason, BOOL on) {
 void dm_haptics_apple_shutdown(void) {
     if (queue) suspend(DM_HAPTICS_INACTIVE, YES);
 }
+
+// The Switch 2 test view's rumble (Chen's request 2026-12-01): a pulse or hold-to-rumble through the same
+// route a game's rumble takes (the BLE sink and the channel routes alike), so the page tests what the game
+// uses. The values re-send every 300 ms while on (both the channels' pulses and the Switch 2's log wind
+// down on their own); the hold's release or leaving the page stops at once (dm_haptics_apple_test_off).
+static struct { int on; unsigned gen; dm_vibration v; } testr[DM_PLAYERS];
+static void test_stop(int p) {   // on the rumble queue: off, and zeros right away so nothing decays slowly
+    testr[p].on = 0; testr[p].gen++;
+    dm_haptic_state s = { .player = p, .epoch = dm_haptics_epoch(p) };   // zero vibration
+    apply(s);
+}
+static void test_step(int p) {   // on the rumble queue: one snapshot now, the next in 300 ms while on
+    if (!testr[p].on) return;
+    dm_haptic_state s = { .player = p, .epoch = dm_haptics_epoch(p), .motor = { testr[p].v, testr[p].v } };
+    apply(s);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), queue, ^{ test_step(p); });
+}
+void dm_haptics_apple_test(int p, float lo, float hi, int ms) {   // one pulse, ms long
+    if (p < 0 || p >= DM_PLAYERS) return;
+    dispatch_async(queue, ^{
+        testr[p].on = 1; testr[p].gen++; testr[p].v = (dm_vibration){ lo, 0.25f, hi, 0.75f };
+        test_step(p);
+        unsigned g = testr[p].gen;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(ms / 1000.0 * NSEC_PER_SEC)), queue, ^{
+            if (testr[p].on && testr[p].gen == g) test_stop(p);   // unless a newer command replaced this pulse
+        });
+    });
+}
+void dm_haptics_apple_test_hold(int p, int on, float lo, float hi) {   // hold-to-rumble; the release calls it with on = 0
+    if (p < 0 || p >= DM_PLAYERS) return;
+    dispatch_async(queue, ^{
+        if (on) { testr[p].on = 1; testr[p].gen++; testr[p].v = (dm_vibration){ lo, 0.25f, hi, 0.75f }; test_step(p); }
+        else if (testr[p].on) test_stop(p);
+    });
+}
+void dm_haptics_apple_test_off(int p) {   // leaving the test page: stop at once
+    if (p < 0 || p >= DM_PLAYERS) return;
+    dispatch_async(queue, ^{ if (testr[p].on) test_stop(p); });
+}
 void dm_haptics_apple_init(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{

@@ -244,6 +244,21 @@ int main(void) {
     pad.right.r.buttons = 0xE0000000u; pad.left.r.buttons = 0xE0000000u | S2_HOME; ha = hb = 0;
     s2_pad_ab(&pad, &ha, &hb); CHECK(s2_pad_home(&pad) && !ha && !hb);
     memset(&pad, 0, sizeof pad); CHECK(!s2_pad_home(&pad));
+
+    // The back paddles (Chen's request 2026-12-01): the mapped keys go down in slot order a beat apart (DM_SW2_SEQ_MS, here 5 ms) and come up in reverse; 0 = the old all-at-once
+    setenv("DM_SW2_GL_1", "A", 1); setenv("DM_SW2_GL_2", "B", 1); setenv("DM_SW2_SEQ_MS", "5", 1);
+    memset(&pad, 0, sizeof pad); pad.pro.have = 1;
+    pad.pro.r.buttons = S2_GL; CHECK(s2_pad_input(&pad, &m, st) && m == DM_BTN_A);   // the first key right away
+    struct timespec slp = {0, 2000000};
+    for (int i = 0; i < 20 && m != (DM_BTN_A | DM_BTN_B); i++) { nanosleep(&slp, NULL); s2_pad_input(&pad, &m, st); }   // the second after the beat
+    CHECK(m == (DM_BTN_A | DM_BTN_B));
+    nanosleep(&slp, NULL);   // let the beat settle before letting go
+    pad.pro.r.buttons = 0; CHECK(s2_pad_input(&pad, &m, st) && m == DM_BTN_A);   // let go: the last key drops right away
+    for (int i = 0; i < 20 && m != 0; i++) { nanosleep(&slp, NULL); s2_pad_input(&pad, &m, st); }   // the rest in reverse
+    CHECK(m == 0);
+    setenv("DM_SW2_SEQ_MS", "0", 1);
+    pad.pro.r.buttons = S2_GL; CHECK(s2_pad_input(&pad, &m, st) && m == (DM_BTN_A | DM_BTN_B));   // the beat off: all at once, as before
+    unsetenv("DM_SW2_SEQ_MS"); setenv("DM_SW2_GL_1", "-", 1); setenv("DM_SW2_GL_2", "-", 1);
     printf("t_switch2: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }
