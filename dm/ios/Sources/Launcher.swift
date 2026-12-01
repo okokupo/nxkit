@@ -96,6 +96,7 @@ private struct LauncherView: View {
     @ObservedObject var m: LauncherModel
     let play: () -> Void
     @State private var memory = os_proc_available_memory()
+    @State private var showS2Test = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -130,7 +131,7 @@ private struct LauncherView: View {
                         Text("Brings back all settings this game was tested with.")
                     }
                     CloudSavesSection()
-                    Switch2TestSection()
+                    Switch2TestSection(showTest: $showS2Test)
                     Section {
                         HStack {
                             Text("Memory available")
@@ -144,6 +145,7 @@ private struct LauncherView: View {
                 .frame(width: geometry.size.width * 2 / 3)
             }
         }
+        .sheet(isPresented: $showS2Test) { NavigationStack { Switch2TestView() } }   // attached here, a stable parent: a sheet on the Section's Button lives inside the settings List, whose rows rebuild on every pick - SwiftUI then tears the presented sheet down (the first open closes itself, the second survives once the churn settles)
         .preferredColorScheme(.dark)
         .onAppear { dm_switch2_ensure_started() }   // scanning runs from the launcher: a pad pairs before the game starts
         .task {
@@ -314,11 +316,10 @@ private struct Switch2TestView: View {
 }
 
 private struct Switch2TestSection: View {
-    @State private var testing = false
+    @Binding var showTest: Bool
     var body: some View {
         Section {
-            Button("Switch 2 手柄测试") { testing = true }
-                .sheet(isPresented: $testing) { NavigationStack { Switch2TestView() } }   // on the button, not the Section: a Section's modifiers reach every row, and one tap presented one per row (the folder picker's lesson above)
+            Button("Switch 2 手柄测试") { showTest = true }
         } footer: {
             Text("免进游戏：实时点亮每个按键、摇杆和背键（GL/GR）。")
         }
