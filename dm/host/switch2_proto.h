@@ -173,7 +173,7 @@ static const uint8_t s2_led_pattern[8] = {0x01, 0x03, 0x07, 0x0F, 0x09, 0x05, 0x
 // same frame, which wedges games that see the chord; now they go down in slot order a beat apart and
 // come up in reverse. DM_SW2_SEQ_MS is the beat in ms (default 60, 0 = the old all-at-once). The state
 // rides on the pad, and s2_buttons reads it at every report, so nothing else to refresh.
-typedef struct { int held, n, pressed; uint64_t key[3], next_ms; } s2_paddle_seq;
+typedef struct { int held, n, pressed; uint64_t key[16], next_ms; } s2_paddle_seq;   // key grew from 3: a paddle's fixed slots and its combos fire as one sequence of up to 16 keys
 
 // ---- One controller (one Bluetooth device) and the pad a player holds (one or two of them) ----
 
@@ -201,12 +201,32 @@ static inline uint64_t s2_paddle_key(const char *v) {
     if (!strcmp(v, "DOWN")) return DM_BTN_DOWN;
     return 0;
 }
-static inline uint64_t s2_paddle(const char *env) {
-    char name[64]; uint64_t m = 0;
-    for (int i = 1; i <= 3; i++) {
+// The paddle's keys in firing order: its fixed slots (DM_SW2_GL_1..3), then its combos (DM_SW2_GLC_1..8 / DM_SW2_GRC_1..8, the in-game menu's v3), each combo's "A,B" adding its keys in order. Junk tokens are skipped, "-" and absent combos add nothing
+static inline int s2_paddle_keys(const char *env, uint64_t *keys, int cap) {
+    char name[64]; int n = 0;
+    for (int i = 1; i <= 3 && n < cap; i++) {
         snprintf(name, sizeof name, "%s_%d", env, i);
-        m |= s2_paddle_key(getenv(name));
+        uint64_t k = s2_paddle_key(getenv(name));
+        if (k) keys[n++] = k;
     }
+    const char *fmt = strcmp(env, "DM_SW2_GR") ? "DM_SW2_GLC_%d" : "DM_SW2_GRC_%d";
+    for (int i = 1; i <= 8 && n < cap; i++) {
+        snprintf(name, sizeof name, fmt, i);
+        const char *v = getenv(name);
+        if (!v || *v == '-') continue;
+        char buf[64]; snprintf(buf, sizeof buf, "%s", v);
+        for (char *tok = strtok(buf, ","); tok && n < cap; tok = strtok(NULL, ",")) {
+            uint64_t k = s2_paddle_key(tok);
+            if (k) keys[n++] = k;
+        }
+    }
+    return n;
+}
+
+static inline uint64_t s2_paddle(const char *env) {
+    uint64_t keys[16], m = 0;
+    int n = s2_paddle_keys(env, keys, 16);
+    for (int i = 0; i < n; i++) m |= keys[i];
     return m;
 }
 
@@ -219,18 +239,14 @@ static inline uint64_t s2_seq_now(void) {   // ISO C only: this header stays pla
 static inline uint64_t s2_paddle_seq_step(s2_paddle_seq *s, const char *env, int down) {
     const char *e = getenv("DM_SW2_SEQ_MS");
     uint64_t beat = e ? strtoull(e, NULL, 10) : 60, now;
-    if (!beat) {   // the beat off: every mapped key at once, as before
+    if (!beat) {   // the beat off: every mapped key at once while the paddle is held, as before the sequencer (which the paddle bit gated)
         s->held = down; s->pressed = 0;
-        return s2_paddle(env);
+        return down ? s2_paddle(env) : 0;
     }
     now = s2_seq_now();
-    if (down && !s->held) {   // pressed: snapshot the slots in order and start stepping down
+    if (down && !s->held) {   // pressed: snapshot the slots and combos in order and start stepping down
         s->held = 1; s->n = 0; s->pressed = 0; s->next_ms = now;
-        for (int i = 1; i <= 3; i++) {
-            char name[64]; snprintf(name, sizeof name, "%s_%d", env, i);
-            uint64_t k = s2_paddle_key(getenv(name));
-            if (k && s->n < 3) s->key[s->n++] = k;
-        }
+        s->n = s2_paddle_keys(env, s->key, 16);
     } else if (!down && s->held) {   // released: step back up from the last
         s->held = 0; s->next_ms = now;
     }

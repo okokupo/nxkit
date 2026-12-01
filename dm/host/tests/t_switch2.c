@@ -260,6 +260,23 @@ int main(void) {
     pad.pro.r.buttons = S2_GL; CHECK(s2_pad_input(&pad, &m, st) && m == (DM_BTN_A | DM_BTN_B));   // the beat off: all at once, as before
     unsetenv("DM_SW2_SEQ_MS"); setenv("DM_SW2_GL_1", "-", 1); setenv("DM_SW2_GL_2", "-", 1);
 
+    // Combos (the menu's v3, 2026-12-02): DM_SW2_GLC_1 joins the paddle's sequence after its fixed slots; junk tokens are skipped, "-" and absent combos add nothing
+    setenv("DM_SW2_SEQ_MS", "5", 1); setenv("DM_SW2_GLC_1", ",junk,LEFT,DOWN", 1); setenv("DM_SW2_GLC_2", "-", 1); unsetenv("DM_SW2_GLC_3");
+    CHECK(s2_paddle("DM_SW2_GR") == 0);   // no GR combos: the right paddle maps nothing (its slots are unset too)
+    memset(&pad, 0, sizeof pad); pad.pro.have = 1;
+    pad.pro.r.buttons = S2_GL;
+    uint64_t both = DM_BTN_LEFT | DM_BTN_DOWN;
+    for (int i = 0; i < 30 && m != both; i++) { nanosleep(&slp, NULL); s2_pad_input(&pad, &m, st); }
+    CHECK(m == both);
+    pad.pro.r.buttons = 0;
+    for (int i = 0; i < 30 && m != 0; i++) { nanosleep(&slp, NULL); s2_pad_input(&pad, &m, st); }   // up again, in reverse
+    CHECK(m == 0);
+    setenv("DM_SW2_GRC_1", "B", 1); CHECK(s2_paddle("DM_SW2_GR") == DM_BTN_B); unsetenv("DM_SW2_GRC_1");   // the right side's combos read the same way
+    setenv("DM_SW2_SEQ_MS", "0", 1);
+    pad.pro.r.buttons = S2_GL; CHECK(s2_pad_input(&pad, &m, st) && m == both);   // the beat off: slots + combos all at once
+    pad.pro.r.buttons = 0; CHECK(s2_pad_input(&pad, &m, st) && m == 0);
+    unsetenv("DM_SW2_SEQ_MS"); unsetenv("DM_SW2_GLC_1"); unsetenv("DM_SW2_GLC_2"); unsetenv("DM_SW2_GLC_3");
+
     // Model capabilities (work order batch 2, 2026-12-02): the test page and the paddle menu render by s2_caps, not a fixed grid
     CHECK(s2_caps(0x2069) == (S2_CAP_GL | S2_CAP_GR | S2_CAP_DPAD | S2_CAP_C));   // Pro Controller 2: the full set
     CHECK(s2_caps(0x2073) == (S2_CAP_GL | S2_CAP_GR));                            // NSO GameCube: paddles, no d-pad, no C

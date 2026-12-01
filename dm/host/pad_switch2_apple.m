@@ -561,10 +561,9 @@ static void s2_rumble_timer(void) {
     }];
 }
 
-// The in-game menu changed a paddle slot: put the new value back into the environment and re-log the mapping (s2_buttons reads the env at every report, so nothing else to refresh)
+// The in-game menu changed a paddle slot or combo: put the new value back into the environment and re-log the mapping (s2_paddle_keys reads the envs at every report, so nothing else to refresh)
 void dm_switch2_paddle_live(const char *env, const char *value) {
-    static const char *const slots[6] = {"DM_SW2_GL_1", "DM_SW2_GL_2", "DM_SW2_GL_3", "DM_SW2_GR_1", "DM_SW2_GR_2", "DM_SW2_GR_3"};
-    for (int i = 0; i < 6; i++) if (!strcmp(env, slots[i])) {
+    if (!strncmp(env, "DM_SW2_GL", 9)) {   // the fixed slots DM_SW2_GL_1..3 and the menu's combos DM_SW2_GLC_1..8 (GR the same)
         setenv(env, value ? value : "-", 1);
         LOG("[sw2] %s = %s (in-game menu)", env, value && *value != '-' ? value : "off");
         return;
@@ -584,6 +583,14 @@ int dm_switch2_start(const dm_switch2_front *front) {
     e = getenv("DM_SW2_MOTION_SIDE"); g_motion_right = !(e && (e[0] == 'L' || e[0] == 'l'));
     e = getenv("DM_SW2_MAP"); if (e && !(g_map_set = s2_map_parse(e, g_map))) LOG("[sw2] DM_SW2_MAP is not six numbers of 1..6 (signs allowed), like -1,-2,-3,4,5,6: using the built-in maps");
     e = getenv("DM_SW2_GYRO_DPS"); if (e && atof(e) > 0) g_gyro = (float)atof(e) * 3.14159265358979323846f / 180.f;
+    for (int i = 1; i <= 8; i++) {   // the in-game menu's combos persist in UserDefaults ("launcher.DM_SW2_GLC_i"), written on every edit; override 0, so an explicit env wins
+        char name[64];
+        for (int side = 0; side < 2; side++) {
+            snprintf(name, sizeof name, side ? "DM_SW2_GRC_%d" : "DM_SW2_GLC_%d", i);
+            id v = [NSUserDefaults.standardUserDefaults objectForKey:[NSString stringWithFormat:@"launcher.%s", name]];
+            if ([v isKindOfClass:NSString.class]) setenv(name, [(NSString *)v UTF8String], 0);
+        }
+    }
     g_sessions = [NSMutableDictionary new];
     g_delegate = [S2Central new];
     unsigned v[6]; char sep; e = getenv("DM_SW2_HOST");

@@ -21,12 +21,17 @@ private func gameMenuItems() -> [UIMenuElement] {
     let layout = UIMenu(title: "Controller layout", options: .singleSelection, children: layouts)   // a choice's value shows in its submenu: a subtitle would make each row two lines
     var items: [UIMenuElement] = []
     var placed = false
+    var paddleSlots: [Setting] = []   // the paddle choice rows move into the v3 double-entry menus, one per side
     if let m = gameMenuModel {
         for section in m.sections {
             var rows: [UIMenuElement] = section == "Controls" ? [layout] : []
             if section == "Controls" { placed = true }
-            for s in m.rowsInGame(in: section) where (s.kind == "choice" || s.kind == "toggle" || s.kind == "value") && dm_setting_live(s.env, nil) { rows.append(gameMenuRow(m, s)) }
+            for s in m.rowsInGame(in: section) where (s.kind == "choice" || s.kind == "toggle" || s.kind == "value") && dm_setting_live(s.env, nil) {
+                if s.env.hasPrefix("DM_SW2_GL_") || s.env.hasPrefix("DM_SW2_GR_") { paddleSlots.append(s); continue }
+                rows.append(gameMenuRow(m, s))
+            }
             if !rows.isEmpty { items.append(UIMenu(options: .displayInline, children: rows)) }
+            if section == "Controls" && !paddleSlots.isEmpty { items.append(UIMenu(options: .displayInline, children: [paddleMenus(m, paddleSlots)])) }
         }
     }
     if !placed { items.insert(UIMenu(options: .displayInline, children: [layout]), at: 0) }
@@ -63,6 +68,65 @@ private func paddleChoices(_ fallback: [[String]]) -> [[String]] {
                                    ("ZL", "ZL"), ("ZR", "ZR"), ("PLUS", "Plus"), ("MINUS", "Minus"), ("LS", "Left stick"), ("RS", "Right stick")]
     if caps & 0x4 != 0 { all += [("LEFT", "D-pad left"), ("UP", "D-pad up"), ("RIGHT", "D-pad right"), ("DOWN", "D-pad down")] }   // S2_CAP_DPAD
     return all.map { [$0, $1] }
+}
+
+// Chen's menu v3 (2026-12-02): each paddle gets two entries — "固定单键" (its three slots, the existing choices) and combos the user adds; a combo fires its keys in order on the beat (DM_SW2_SEQ_MS). Combos persist in UserDefaults ("launcher.DM_SW2_GLC_n"), not the settings screen: the launcher stays untouched
+private func paddleMenus(_ m: LauncherModel, _ slots: [Setting]) -> UIMenuElement {
+    var sides: [UIMenuElement] = []
+    for (base, prefix, label) in [("DM_SW2_GL", "DM_SW2_GLC", "左背键"), ("DM_SW2_GR", "DM_SW2_GRC", "右背键")] {
+        let fixed = slots.filter { $0.env.hasPrefix(base + "_") }
+        guard !fixed.isEmpty else { continue }
+        var children: [UIMenuElement] = [UIMenu(title: "固定单键", children: fixed.map { gameMenuRow(m, $0) })]
+        for i in 1...8 {
+            if let v = comboValue("\(prefix)_\(i)") { children.append(comboMenu("\(prefix)_\(i)", i, v)) }
+        }
+        children.append(UIAction(title: "添加组合键") { _ in comboAdd(prefix) })   // appends "A" to the first free slot; edit its submenu on the next open
+        sides.append(UIMenu(title: label, children: children))
+    }
+    return UIMenu(title: "背键", children: sides)
+}
+
+private func comboValue(_ env: String) -> String? {   // written on every combo edit, mirrored into the process env by dm_switch2_paddle_live, and re-read by the engine (s2_paddle_keys) at every report
+    let v = UserDefaults.standard.string(forKey: "launcher." + env)
+    return v != nil && v != "-" ? v : nil   // "-" is the deleted combo
+}
+
+private func comboSet(_ env: String, _ keys: [String]) {
+    let v = keys.joined(separator: ",")
+    UserDefaults.standard.set(v.isEmpty ? "-" : v, forKey: "launcher." + env)
+    dm_switch2_paddle_live(env, v.isEmpty ? "-" : v)
+}
+
+private func comboAdd(_ prefix: String) {
+    for i in 1...8 where comboValue("\(prefix)_\(i)") == nil {
+        comboSet("\(prefix)_\(i)", ["A"])
+        return
+    }
+}
+
+// A combo's submenu: the firing order, then add a key, step the last key toward the front, drop the last key, delete the combo (UIMenu has no drag reordering, so sorting is one step at a time)
+private func comboMenu(_ env: String, _ i: Int, _ value: String) -> UIMenuElement {
+    let keys = value.split(separator: ",").map(String.init)
+    guard !keys.isEmpty else { return UIMenu(title: "组合\(i)（空）", children: [UIAction(title: "删除组合", attributes: [.destructive]) { _ in comboSet(env, []) }]) }
+    var children: [UIMenuElement] = [UIAction(title: "顺序: " + keys.joined(separator: " → "), attributes: [.disabled])]
+    children.append(UIMenu(title: "添加按键…", children: comboKeyChoices().map { k in UIAction(title: k.1) { _ in comboSet(env, keys + [k.0]) } }))
+    if keys.count > 1 {
+        children.append(UIAction(title: "最后一键提前") { _ in
+            var k = keys; let last = k.removeLast(); k.insert(last, at: max(0, k.count - 1)); comboSet(env, k)
+        })
+    }
+    children.append(UIAction(title: "删除最后一键") { _ in comboSet(env, Array(keys.dropLast())) })
+    children.append(UIAction(title: "删除组合", attributes: [.destructive]) { _ in comboSet(env, []) })
+    return UIMenu(title: "组合\(i): " + keys.joined(separator: ","), children: children)
+}
+
+// Keys a combo can hold: what the connected pads can press (dm_switch2_pads_caps); no pad connected: assume the full set. "-" is pointless inside a combo, so it is not offered
+private func comboKeyChoices() -> [(String, String)] {
+    let caps = dm_switch2_pads_caps()
+    var all: [(String, String)] = [("A", "A"), ("B", "B"), ("X", "X"), ("Y", "Y"), ("L", "L"), ("R", "R"),
+                                   ("ZL", "ZL"), ("ZR", "ZR"), ("PLUS", "Plus"), ("MINUS", "Minus"), ("LS", "Left stick"), ("RS", "Right stick")]
+    if caps == 0 || caps & 0x4 != 0 { all += [("LEFT", "D-pad left"), ("UP", "D-pad up"), ("RIGHT", "D-pad right"), ("DOWN", "D-pad down")] }   // S2_CAP_DPAD
+    return all
 }
 
 // v20: a numeric setting's keypad dialog (DM_CHEAT_RES_VALUE). Non-blocking, straight on the main thread - unlike front_text_input,
