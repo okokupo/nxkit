@@ -477,6 +477,7 @@ static void test_step(int p) {   // on the rumble queue: one snapshot now, the n
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), queue, ^{ test_step(p); });
 }
 void dm_haptics_apple_test(int p, float lo, float hi, int ms) {   // one pulse, ms long
+    dm_haptics_apple_init();   // the launcher's test page can call this before the game ever ran: init is dispatch_once, so this is free and keeps queue from being nil (the nil dispatch_async crashed the first jamboree build, 2026-12-02)
     if (p < 0 || p >= DM_PLAYERS) return;
     dispatch_async(queue, ^{
         testr[p].on = 1; testr[p].gen++; testr[p].v = (dm_vibration){ lo, 0.25f, hi, 0.75f };
@@ -488,6 +489,7 @@ void dm_haptics_apple_test(int p, float lo, float hi, int ms) {   // one pulse, 
     });
 }
 void dm_haptics_apple_test_hold(int p, int on, float lo, float hi) {   // hold-to-rumble; the release calls it with on = 0
+    dm_haptics_apple_init();   // same launcher-context guard as above
     if (p < 0 || p >= DM_PLAYERS) return;
     dispatch_async(queue, ^{
         if (on) { testr[p].on = 1; testr[p].gen++; testr[p].v = (dm_vibration){ lo, 0.25f, hi, 0.75f }; test_step(p); }
@@ -495,6 +497,7 @@ void dm_haptics_apple_test_hold(int p, int on, float lo, float hi) {   // hold-t
     });
 }
 void dm_haptics_apple_test_off(int p) {   // leaving the test page: stop at once
+    dm_haptics_apple_init();   // onDisappear fires even if the game never started haptics
     if (p < 0 || p >= DM_PLAYERS) return;
     dispatch_async(queue, ^{ if (testr[p].on) test_stop(p); });
 }
