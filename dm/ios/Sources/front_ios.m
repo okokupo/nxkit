@@ -17,6 +17,7 @@
 #import "CloudSaves.h"
 
 void dm_gamepad_active(void);
+void dm_gamepad_inactive(void);   // PR #1900: resign-active now pauses the Switch 2 pads and releases every pad (DmGamepad.m)
 #import "DmLayout.h"
 #import "DmGameMenu.h"
 
