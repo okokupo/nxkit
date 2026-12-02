@@ -780,7 +780,8 @@ static void pads_reread(void) {
     if (gone) pad_unlisten(gone);   // even a controller still waiting for its first press can have a handler
     if (c) {
         BOOL usable = pad_usable(c);
-        if (!usable || g_merge) LOG("controller %s: %s%s", gone ? "disconnected" : "connected", pad_name(c), usable ? "" : " (no supported gamepad profile: not used)");
+        if (!usable) LOG("controller %s: %s not usable: category '%s', extendedGamepad %d, liveInput %d", gone ? "disconnected" : "connected", pad_name(c), c.productCategory.UTF8String ?: "?", c.extendedGamepad != nil, pad_live_input(c) != nil);
+        else if (g_merge) LOG("controller %s: %s", gone ? "disconnected" : "connected", pad_name(c));
     }
     BOOL any = g_merge ? pads_merged(gone) : pads_slotted(gone);
     dispatch_async(dispatch_get_main_queue(), ^{ self->_padOff = any; self->_controls.hidden = any; [self reset]; });   // the touch gamepad hides while any controller is in use

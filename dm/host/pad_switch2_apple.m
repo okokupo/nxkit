@@ -1,6 +1,7 @@
 // CoreBluetooth transport for Switch 2 controllers, shared by the Mac and iOS front ends (pad_switch2_apple.h says what it does; switch2_proto.h is the protocol).
 // Everything runs on the main queue, where the front ends' own pad callbacks run.
 #import "pad_switch2_apple.h"
+#import "haptics_apple.h"
 #import <CoreBluetooth/CoreBluetooth.h>
 #import <TargetConditionals.h>
 #if TARGET_OS_OSX
@@ -500,11 +501,15 @@ static void s2_session_closed(S2Session *s) { [s teardown]; [g_sessions removeOb
 - (void)centralManager:(CBCentralManager *)c didDiscoverPeripheral:(CBPeripheral *)p advertisementData:(NSDictionary<NSString *, id> *)ad RSSI:(NSNumber *)rssi {
     NSData *d = ad[CBAdvertisementDataManufacturerDataKey];
     if (d.length < 18 || s2_u16(d.bytes) != S2_COMPANY_ID || g_sessions[p.identifier]) return;
-    s2_advert a; if (!s2_advert_parse((const uint8_t *)d.bytes + 2, d.length - 2, &a)) return;
-    int use = s2_advert_use(&a, g_host_known ? g_host : NULL);
     if (!_tried) { _tried = [NSMutableDictionary new]; _told = [NSMutableSet new]; }
+    s2_advert a;
+    if (!s2_advert_parse((const uint8_t *)d.bytes + 2, d.length - 2, &a)) {   // a vendor block in a shape this build cannot read (a firmware whose wake or pairing payload differs): naming it once is the only way a silent drop is ever seen
+        if (![_told containsObject:p.identifier]) { [_told addObject:p.identifier]; LOG("[sw2] a %04x vendor block of %lu bytes parses as no Switch 2 controller, ignored", s2_u16(d.bytes), (unsigned long)d.length); }
+        return;
+    }
+    int use = s2_advert_use(&a, g_host_known ? g_host : NULL);
     if (use == S2_ADV_IGNORE) {   // waking toward another host (a Switch 2 nearby): not touched, logged once
-        if (![_told containsObject:p.identifier]) { [_told addObject:p.identifier]; LOG("[sw2] a %s woke for another host: left alone (hold its Sync button to pair it with this Mac)", s2_kind(a.pid)); }
+        if (![_told containsObject:p.identifier]) { [_told addObject:p.identifier]; LOG("[sw2] a %s woke for host %02x:%02x:%02x:%02x:%02x:%02x, this %s host %02x:%02x:%02x:%02x:%02x:%02x: left alone (hold its Sync button to pair it with this Mac)", s2_kind(a.pid), a.host[0], a.host[1], a.host[2], a.host[3], a.host[4], a.host[5], g_host_known ? "sentinel" : "unknown", g_host[0], g_host[1], g_host[2], g_host[3], g_host[4], g_host[5]); }
         return;
     }
     if (_tried[p.identifier] && -[_tried[p.identifier] timeIntervalSinceNow] < 3) return;
@@ -568,6 +573,12 @@ void dm_switch2_paddle_live(const char *env, const char *value) {
         LOG("[sw2] %s = %s (in-game menu)", env, value && *value != '-' ? value : "off");
         return;
     }
+}
+
+void dm_switch2_rumble_sink_attach(int p) {   // the launcher's test page (dm_haptics_apple_test*) rumbles before the game's pad pipeline attaches sinks: wire the same sink early, while a controller is connected; the rumble tick runs per connected controller, not per game start
+    BOOL any = NO; for (S2Session *s in g_sessions.allValues) if (s.live) { any = YES; break; }
+    if (!any) { LOG("[sw2] a rumble test with no connected controller: nothing to buzz"); return; }
+    dm_haptics_apple_set_sink(p, dm_switch2_rumble);
 }
 
 int dm_switch2_start(const dm_switch2_front *front) {

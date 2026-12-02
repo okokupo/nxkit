@@ -31,10 +31,11 @@ private func gameMenuItems() -> [UIMenuElement] {
                 rows.append(gameMenuRow(m, s))
             }
             if !rows.isEmpty { items.append(UIMenu(options: .displayInline, children: rows)) }
-            if section == "Controls" && !paddleSlots.isEmpty { items.append(UIMenu(options: .displayInline, children: [paddleMenus(m, paddleSlots)])) }
+            if section == "Controls" && !paddleSlots.isEmpty { items.append(paddleMenus(m, paddleSlots)) }   // the menu itself is the block: a displayInline wrapper around a submenu dropped it on device (run12's missing 背键)
         }
     }
     if !placed { items.insert(UIMenu(options: .displayInline, children: [layout]), at: 0) }
+    NSLog("[gameMenu] paddle slots %d, blocks %d", paddleSlots.count, items.count)
     return items
 }
 

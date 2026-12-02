@@ -40,5 +40,9 @@ s2_pad *dm_switch2_pads(void);                          // the pads, a list thro
 // buzz, then a few packets of silence (a write without response can be lost).
 void dm_switch2_rumble(const dm_haptic_state *state);
 
+// Attach that sink for a player while the game's pad pipeline is not running yet (the launcher's test page rumbles a connected controller before any player slot exists: DmGamepad
+// attaches sinks only when a controller joins). A no-op with no connected controller.
+void dm_switch2_rumble_sink_attach(int player);
+
 // The in-game menu's back-paddle slots: re-read one slot's environment value and rebuild the mapping (front_ios.m dm_setting_live calls it)
 void dm_switch2_paddle_live(const char *env, const char *value);

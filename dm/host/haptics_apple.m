@@ -1,6 +1,7 @@
 // Core Haptics adapts the game's bands; it cannot reproduce the Switch's exact waveforms.
 // All engines and players belong to one serial queue. Guest threads enqueue ordered snapshots only.
 #import "haptics_apple.h"
+#import "pad_switch2_apple.h"
 #import <CoreHaptics/CoreHaptics.h>
 #import <TargetConditionals.h>
 #if TARGET_OS_IPHONE
@@ -480,6 +481,7 @@ void dm_haptics_apple_test(int p, float lo, float hi, int ms) {   // one pulse, 
     dm_haptics_apple_init();   // the launcher's test page can call this before the game ever ran: init is dispatch_once, so this is free and keeps queue from being nil (the nil dispatch_async crashed the first jamboree build, 2026-12-02)
     if (p < 0 || p >= DM_PLAYERS) return;
     dispatch_async(queue, ^{
+        if (!sinks[p]) dm_switch2_rumble_sink_attach(p);   // the test page runs before the game's pad pipeline: a connected Switch 2 controller gets its sink here, once
         testr[p].on = 1; testr[p].gen++; testr[p].v = (dm_vibration){ lo, 0.25f, hi, 0.75f };
         test_step(p);
         unsigned g = testr[p].gen;
@@ -492,6 +494,7 @@ void dm_haptics_apple_test_hold(int p, int on, float lo, float hi) {   // hold-t
     dm_haptics_apple_init();   // same launcher-context guard as above
     if (p < 0 || p >= DM_PLAYERS) return;
     dispatch_async(queue, ^{
+        if (!sinks[p]) dm_switch2_rumble_sink_attach(p);   // same early attach for the hold-to-rumble button
         if (on) { testr[p].on = 1; testr[p].gen++; testr[p].v = (dm_vibration){ lo, 0.25f, hi, 0.75f }; test_step(p); }
         else if (testr[p].on) test_stop(p);
     });
