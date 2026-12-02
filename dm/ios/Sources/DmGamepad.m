@@ -83,6 +83,10 @@ static void motion_start(void) {
 // The host keeps phone and controller orientations separately, choosing fresh controller data in auto mode and the phone alone in forced mode.
 // DM_PHONE_MOTION: auto (default) while no controller supplies fresh gyro data (a DualSense held apart from the phone uses its own, motion_apple.h), 1 always, 0 never.
 // DM_MOTION=0 (all live motion off; the NSP script's --no-motion builds it in) never starts device motion.
+// Which player holds a lone GCController Joy-Con and which side it is (0 left, 1 right), -1 with none: written by
+// read_pad / pads_slotted on the main thread, read by the motion queue (run15: the phone's gyro feeds that Joy-Con's sensor)
+static _Atomic int g_joy_seat_side[DM_PLAYERS] = {[0 ... DM_PLAYERS - 1] = -1};
+
 // Which frame the samples come in: on iOS 27 and later the pad view (full screen, over the picture) is the motion body (CMMotionManager.deviceMotionBody), so Core Motion delivers
 // them in that view's frame for whichever display shows it and however it is turned: x to the right of the picture, y to its top, z toward the player, the Switch frame as it is.
 // Before that they come in the hardware frame, turned here by the interface orientation, which holds only where the hardware frame is the screen's portrait frame: not on iPhone
@@ -107,6 +111,12 @@ static void phone_motion_start(UIView *body) {
         int o = g_motion_body ? 1 : atomic_load(&g_iface_orient);   // the body's frame is already the picture's: the portrait map, which leaves it as it is
         motion_phone_to_switch(o, a, as); motion_phone_to_switch(o, w, ws);
         dm_motion_set_switch(0, as, ws);
+        // A lone GCController Joy-Con supplies no motion of its own: its Joy device view's sensor is fed the same
+        // phone samples, so a game reading the JoyLeft / JoyRight handle sees live motion, not a sensor lying flat
+        for (int p = 0; p < DM_PLAYERS; p++) {
+            int side = atomic_load(&g_joy_seat_side[p]);
+            if (side >= 0) dm_motion_set_joy(p, side, as, ws, now_ns());
+        }
     }];
 }
 
@@ -660,7 +670,7 @@ static void read_pad(GCController *c) {
         int side = pad_joy_side(c);
         if (side >= 0) {   // the Joy-Con layer: the game's JoyLeft / JoyRight view of this pad (run14)
             int p = g_merge ? 0 : pad_slot_of(&g_slots, (__bridge const void *)c);
-            if (p >= 0) { dm_joy_attach(p, 1u << side); dm_joy_set(p, side, m, axis(stick.xAxis.value), axis(stick.yAxis.value)); }
+            if (p >= 0) { dm_joy_attach(p, 1u << side); dm_joy_set(p, side, m, axis(stick.xAxis.value), axis(stick.yAxis.value)); atomic_store(&g_joy_seat_side[p], side); }
         }
         pad_report(c, m, stick.xAxis.value, stick.yAxis.value, 0, 0);
         return;
@@ -760,6 +770,7 @@ static BOOL pads_slotted(GCController *gone) {
         dm_haptics_apple_controller(p, nil);
         pad_slot_free(&g_slots, (__bridge const void *)g_held[p]); g_held[p] = nil;
         dm_joy_attach(p, 0);   // a Joy-Con's device view goes with it (hle_hid.c style events)
+        atomic_store(&g_joy_seat_side[p], -1);
         dm_pad_set_player(p, 0, 0, 0, 0, 0);   // nothing stays pressed
     }
     for (GCController *c in now) if (c != gone && pad_usable(c) && pad_slot_of(&g_slots, (__bridge const void *)c) < 0) {
