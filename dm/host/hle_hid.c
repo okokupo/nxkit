@@ -314,7 +314,10 @@ static _Atomic uint32_t g_single_keep[DM_PLAYERS];   // 1: the left Joy-Con stay
 static uint32_t g_styles_supported = 0xffffffffu;
 // The styles the game supports for pad p's Joy-Cons: a Joy-Con 2 style counts as its plain one
 static uint32_t joy_supported(int p) { uint32_t s = g_styles_supported; if (p >= 0 && p < DM_PLAYERS && atomic_load(&g_joy_two[p])) s |= (s >> 10 & (STYLE_JOYDUAL | STYLE_JOYLEFT | STYLE_JOYRIGHT)); return s; }
-static int joy_active(int p) { return p >= 0 && p < DM_PLAYERS && atomic_load(&g_joy_sides[p]) && !(p == 0 && dm_opmode() == 0); }
+// Handheld mode keeps a player 1 pair (both sides) as the handheld npad it already is; a single Joy-Con there is
+// still reported as JoyLeft / JoyRight, so a motion game's "one Joy-Con" check sees it (run14, 2026-12-02). A game
+// that supports none of the Joy-Con styles still gets the merged handheld state (joy_supported's fallback below)
+static int joy_active(int p) { return p >= 0 && p < DM_PLAYERS && atomic_load(&g_joy_sides[p]) && !(p == 0 && dm_opmode() == 0 && atomic_load(&g_joy_sides[p]) == 3); }
 static int joy_split(int p) { return atomic_load(&g_joy_sides[p]) == 3 && (atomic_load(&g_single_mask) >> p & 1) && (joy_supported(p) & (STYLE_JOYLEFT | STYLE_JOYRIGHT)) == (STYLE_JOYLEFT | STYLE_JOYRIGHT); }
 // The npad the other Joy-Con of pad p takes when the pair is split: the lowest supported npad No2..No8 that has no player of its own and is not another split's; -1 for none
 static int split_target(int p) {

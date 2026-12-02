@@ -618,6 +618,16 @@ static void pad_report(GCController *c, uint64_t m, float lx, float ly, float rx
 }
 // iOS presents a lone Joy-Con sideways through live input, with no extended gamepad (#2971).
 // Its direction pad is the stick and the face buttons go by position, as in SDL's Apple mapping.
+// A Joy-Con also reports itself as a Joy device of its player (dm_joy_attach/dm_joy_set, hle_hid.c): Joy-Con-aware
+// games see JoyLeft / JoyRight on its npad (a motion game's "one Joy-Con" check), while the merged state of
+// dm_pad_set_player stays the fallback. A lone GCController Joy-Con gives no motion samples, so the phone's gyro
+// keeps driving the six-axis as before (dm_motion_set_switch).
+static int pad_joy_side(GCController *c) {
+    NSString *category = c.productCategory;
+    if ([category isEqualToString:@"Nintendo Switch Joy-Con (L)"]) return 0;
+    if ([category isEqualToString:@"Nintendo Switch Joy-Con (R)"]) return 1;
+    return -1;
+}
 static GCControllerLiveInput *pad_live_input(GCController *c) {
     NSString *category = c.productCategory;
     if ([category isEqualToString:@"Nintendo Switch Joy-Con (L)"] || [category isEqualToString:@"Nintendo Switch Joy-Con (R)"]) return c.input;
@@ -646,7 +656,13 @@ static void read_pad(GCController *c) {
         GCControllerLiveInput *input = pad_live_input(c);
         if (!input) return;
         id<GCDirectionPadElement> stick = pad_live_stick(input);
-        pad_report(c, pad_live_buttons(input), stick.xAxis.value, stick.yAxis.value, 0, 0);
+        uint64_t m = pad_live_buttons(input);
+        int side = pad_joy_side(c);
+        if (side >= 0) {   // the Joy-Con layer: the game's JoyLeft / JoyRight view of this pad (run14)
+            int p = g_merge ? 0 : pad_slot_of(&g_slots, (__bridge const void *)c);
+            if (p >= 0) { dm_joy_attach(p, 1u << side); dm_joy_set(p, side, m, axis(stick.xAxis.value), axis(stick.yAxis.value)); }
+        }
+        pad_report(c, m, stick.xAxis.value, stick.yAxis.value, 0, 0);
         return;
     }
     _Static_assert(DM_BTN_A == 1u << B_A && DM_BTN_B == 1u << B_B && DM_BTN_X == 1u << B_X && DM_BTN_Y == 1u << B_Y, "face button bits");
@@ -743,6 +759,7 @@ static BOOL pads_slotted(GCController *gone) {
         dm_motion_detach(g_held[p], p);   // player 1's: the phone's gyro (if on) takes over from its next sample
         dm_haptics_apple_controller(p, nil);
         pad_slot_free(&g_slots, (__bridge const void *)g_held[p]); g_held[p] = nil;
+        dm_joy_attach(p, 0);   // a Joy-Con's device view goes with it (hle_hid.c style events)
         dm_pad_set_player(p, 0, 0, 0, 0, 0);   // nothing stays pressed
     }
     for (GCController *c in now) if (c != gone && pad_usable(c) && pad_slot_of(&g_slots, (__bridge const void *)c) < 0) {
