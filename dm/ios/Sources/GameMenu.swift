@@ -31,7 +31,7 @@ private func gameMenuItems() -> [UIMenuElement] {
                 rows.append(gameMenuRow(m, s))
             }
             if !rows.isEmpty { items.append(UIMenu(options: .displayInline, children: rows)) }
-            if section == "Controls" && !paddleSlots.isEmpty { items.append(paddleMenus(m, paddleSlots)) }   // the menu itself is the block: a displayInline wrapper around a submenu dropped it on device (run12's missing 背键)
+            if section == "Controls" && !paddleSlots.isEmpty { items.append(paddleMenus(m, paddleSlots)); items.append(comboMenus()) }   // the menu itself is the block: a displayInline wrapper around a submenu dropped it on device (run12's missing 背键)
         }
     }
     if !placed { items.insert(UIMenu(options: .displayInline, children: [layout]), at: 0) }
@@ -71,20 +71,35 @@ private func paddleChoices(_ fallback: [[String]]) -> [[String]] {
     return all.map { [$0, $1] }
 }
 
-// Chen's menu v3 (2026-12-02): each paddle gets two entries — "固定单键" (its three slots, the existing choices) and combos the user adds; a combo fires its keys in order on the beat (DM_SW2_SEQ_MS). Combos persist in UserDefaults ("launcher.DM_SW2_GLC_n"), not the settings screen: the launcher stays untouched
+// Chen's menu v3 (2026-12-02) nested 背键 four menus deep, and the system menu dropped the deep levels on device (Bug 4, run16): the paddle slots hang directly off the 背键 menu, as in run13's known-good shape, and combos live in a sibling 组合键 block (comboMenus) whose children are actions only. A combo fires its keys in order on the beat (DM_SW2_SEQ_MS); they persist in UserDefaults ("launcher.DM_SW2_GLC_n"), not the settings screen: the launcher stays untouched
 private func paddleMenus(_ m: LauncherModel, _ slots: [Setting]) -> UIMenuElement {
-    var sides: [UIMenuElement] = []
-    for (base, prefix, label) in [("DM_SW2_GL", "DM_SW2_GLC", "左背键"), ("DM_SW2_GR", "DM_SW2_GRC", "右背键")] {
-        let fixed = slots.filter { $0.env.hasPrefix(base + "_") }
-        guard !fixed.isEmpty else { continue }
-        var children: [UIMenuElement] = [UIMenu(title: "固定单键", children: fixed.map { gameMenuRow(m, $0) })]
-        for i in 1...8 {
-            if let v = comboValue("\(prefix)_\(i)") { children.append(comboMenu("\(prefix)_\(i)", i, v)) }
+    return UIMenu(title: "背键", children: slots.map { gameMenuRow(m, $0) })
+}
+
+// 组合键 as a sibling top-level block: one action per existing combo, plus add actions; editing opens an alert instead of nested menus
+private func comboMenus() -> UIMenuElement {
+    var children: [UIMenuElement] = []
+    for (prefix, side) in [("DM_SW2_GLC", "左"), ("DM_SW2_GRC", "右")] {
+        for i in 1...8 where comboValue("\(prefix)_\(i)") != nil {
+            let env = "\(prefix)_\(i)"
+            children.append(UIAction(title: "\(side)组合\(i): " + (comboValue(env) ?? "").replacingOccurrences(of: ",", with: "→")) { _ in comboEditor(env, i, side) })
         }
-        children.append(UIAction(title: "添加组合键") { _ in comboAdd(prefix) })   // appends "A" to the first free slot; edit its submenu on the next open
-        sides.append(UIMenu(title: label, children: children))
+        children.append(UIAction(title: "添加\(side)组合键") { _ in comboAdd(prefix) })   // appends "A" to the first free slot; edit it from its row on the next open
     }
-    return UIMenu(title: "背键", children: sides)
+    return UIMenu(title: "组合键", children: children)
+}
+
+// A combo edits through a UIAlertController text field ("A,B,X", fired left to right) instead of nested menus: the system menu drops subtrees deeper than two levels on device (Bug 4, run16). Unknown names are dropped; clearing the field deletes the combo
+private func comboEditor(_ env: String, _ i: Int, _ side: String) {
+    let ac = UIAlertController(title: "\(side)组合\(i)", message: "逗号分隔按键名，按顺序触发：A B X Y L R ZL ZR PLUS MINUS LS RS LEFT UP RIGHT DOWN。清空并确定即删除组合。", preferredStyle: .alert)
+    ac.addTextField { f in f.text = comboValue(env); f.autocorrectionType = .no; f.autocapitalizationType = .allCharacters }
+    ac.addAction(UIAlertAction(title: "OK", style: .default) { _ in
+        let names = Set(comboKeyChoices().map { $0.0 })
+        let keys = (ac.textFields?.first?.text ?? "").uppercased().split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { names.contains($0) }
+        comboSet(env, keys)
+    })
+    ac.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+    presentAlert(ac)
 }
 
 private func comboValue(_ env: String) -> String? {   // written on every combo edit, mirrored into the process env by dm_switch2_paddle_live, and re-read by the engine (s2_paddle_keys) at every report
@@ -105,20 +120,15 @@ private func comboAdd(_ prefix: String) {
     }
 }
 
-// A combo's submenu: the firing order, then add a key, step the last key toward the front, drop the last key, delete the combo (UIMenu has no drag reordering, so sorting is one step at a time)
-private func comboMenu(_ env: String, _ i: Int, _ value: String) -> UIMenuElement {
-    let keys = value.split(separator: ",").map(String.init)
-    guard !keys.isEmpty else { return UIMenu(title: "组合\(i)（空）", children: [UIAction(title: "删除组合", attributes: [.destructive]) { _ in comboSet(env, []) }]) }
-    var children: [UIMenuElement] = [UIAction(title: "顺序: " + keys.joined(separator: " → "), attributes: [.disabled]) { _ in }]   // display only: UIAction's handler has no default, and the cloud build died on it (2026-12-02 run9)
-    children.append(UIMenu(title: "添加按键…", children: comboKeyChoices().map { k in UIAction(title: k.1) { _ in comboSet(env, keys + [k.0]) } }))
-    if keys.count > 1 {
-        children.append(UIAction(title: "最后一键提前") { _ in
-            var k = keys; let last = k.removeLast(); k.insert(last, at: max(0, k.count - 1)); comboSet(env, k)
-        })
+// Shared alert presentation (the gear menu can sit over an already-presented sheet)
+private func presentAlert(_ ac: UIAlertController) {
+    var vc: UIViewController?
+    for scene in UIApplication.shared.connectedScenes where scene is UIWindowScene {
+        for window in (scene as! UIWindowScene).windows where window.isKeyWindow { vc = window.rootViewController }
     }
-    children.append(UIAction(title: "删除最后一键") { _ in comboSet(env, Array(keys.dropLast())) })
-    children.append(UIAction(title: "删除组合", attributes: [.destructive]) { _ in comboSet(env, []) })
-    return UIMenu(title: "组合\(i): " + keys.joined(separator: ","), children: children)
+    while let p = vc?.presentedViewController { vc = p }   // walk to the topmost presented controller
+    guard let vc = vc else { return }
+    vc.present(ac, animated: true)
 }
 
 // Keys a combo can hold: what the connected pads can press (dm_switch2_pads_caps); no pad connected: assume the full set. "-" is pointless inside a combo, so it is not offered
@@ -142,11 +152,5 @@ private func askValue(_ m: LauncherModel, _ s: Setting) {
         _ = dm_setting_live(s.env, t)
     })
     ac.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-    var vc: UIViewController?
-    for scene in UIApplication.shared.connectedScenes where scene is UIWindowScene {
-        for window in (scene as! UIWindowScene).windows where window.isKeyWindow { vc = window.rootViewController }
-    }
-    while let p = vc?.presentedViewController { vc = p }   // the menu can sit over an already-presented sheet
-    guard let vc = vc else { return }
-    vc.present(ac, animated: true)
+    presentAlert(ac)
 }

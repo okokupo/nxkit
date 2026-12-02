@@ -357,6 +357,12 @@ static uint32_t kind_style(npad_ref r, uint32_t id) {
     }
 }
 static uint32_t style_of(uint32_t id) { return kind_style(npad_resolve(id), id); }
+// Live npads the game can see (any style), including a split pair's second half; the account layer gates player 2's second user on >= 2 (run16)
+int hle_hid_connected_pads(void) {
+    int k = 0;
+    for (uint32_t i = 0; i < DM_PLAYERS; i++) if (style_of(i)) k++;
+    return k;
+}
 static int32_t ax(uint64_t v, int i) { return (int16_t)(v >> (16 * i)); }
 static int32_t pick(int32_t a, int32_t b) { return (a < 0 ? -a : a) >= (b < 0 ? -b : b) ? a : b; }   // whichever of two sources is deflected more
 
@@ -514,6 +520,19 @@ static uint64_t stick_dirs(const int32_t a[4]) {
     return b;
 }
 // A Joy-Con style npad (JoyDual: both Joy-Cons of pad r.pad; JoyLeft / JoyRight: one): each Joy-Con's own buttons, rail buttons included, and its own stick, in the stick field of its side
+// A lone Joy-Con held sideways: iOS names its face keys as if held upright (top X, right A, bottom B, left Y — #2971's Kirby
+// matches), so a game reading this side's layout gets garbage. The left half's keys are read as directions, the right half's
+// rotate one step. DUAL stays raw: each half of a pair reports its own physical keys (run16). Face bit numbers follow DmGamepad.m's
+// B_* enum: A=0 B=1 X=2 Y=3; directions are 12..15
+static uint64_t joy_side_remap(uint64_t b, npad_ref r) {
+    if (r.kind != KIND_LEFT && r.kind != KIND_RIGHT) return b;
+    const uint64_t f = b & 0xfull;
+    b &= ~0xfull;
+    static const int map[2][4] = {{13, 14, 12, 15}, {2, 0, 3, 1}};   // from A,B,X,Y: LEFT → UP,RIGHT,LEFT,DOWN; RIGHT → X,A,Y,B
+    const int *m = map[r.kind == KIND_LEFT ? 0 : 1];
+    for (int i = 0; i < 4; i++) if (f & (1ull << i)) b |= 1ull << m[i];
+    return b;
+}
 static void fill_joy(NpadState *s, npad_ref r) {
     uint64_t b = 0; int32_t a[4] = {0}; int left = r.kind != KIND_RIGHT, right = r.kind != KIND_LEFT;
     for (int side = 0; side < 2; side++) if (side == 0 ? left : right) {
@@ -521,7 +540,7 @@ static void fill_joy(NpadState *s, npad_ref r) {
         uint64_t v = atomic_load(&g_joy_axes[r.pad][side]); a[2 * side] = ax(v, 0); a[2 * side + 1] = ax(v, 1);
     }
     s->lx = a[0]; s->ly = a[1]; s->rx = a[2]; s->ry = a[3];
-    s->buttons = (b & 0x0f00ffffull) | stick_dirs(a);
+    s->buttons = (joy_side_remap(b, r) & 0x0f00ffffull) | stick_dirs(a);
     s->attributes = ATTR_CONNECTED | (left ? ATTR_LEFT_CONN : 0) | (right ? ATTR_RIGHT_CONN : 0);
 }
 static void fill(NpadState *s, uint32_t id, uint32_t style) {
@@ -811,6 +830,15 @@ static int six_states(SixAxisState *out, int n, uint32_t h) {
     int pl = ref.kind >= KIND_DUAL ? ref.pad : player_of(h >> 8 & 0xff), shakes = pl == 0 && ref.kind < KIND_DUAL;
     motion_state ms;
     int live = ref.kind >= KIND_DUAL ? motion_joy(ref.pad, ref.kind == KIND_LEFT ? 0 : ref.kind == KIND_RIGHT ? 1 : (int)(h >> 16 & 1), &ms) : motion_live(pl, &ms);
+    static uint32_t g_six_seen[16]; static int g_six_seen_n;   // one-shot trace per handle: where the samples come from (DM_MOTION_LOG=1, Bug2 diagnosis)
+    static int g_motion_log = -1;
+    if (g_motion_log < 0) { const char *e = getenv("DM_MOTION_LOG"); g_motion_log = e && *e && strcmp(e, "0") != 0; }
+    if (g_motion_log) {
+        int seen = 0; for (int i = 0; i < g_six_seen_n; i++) if (g_six_seen[i] == h) { seen = 1; break; }
+        if (!seen && g_six_seen_n < 16) { g_six_seen[g_six_seen_n++] = h;
+            LOG("[motion] six handle %#x: style bit %u, npad %u, dev %u, kind %d, player %d, live %d, source %s", h, h & 0xff, h >> 8 & 0xff, h >> 16 & 1, ref.kind, pl, live,
+                live ? (ref.kind >= KIND_DUAL ? (ref.kind == KIND_LEFT ? "motion_joy left" : ref.kind == KIND_RIGHT ? "motion_joy right" : "motion_joy half") : "motion_live (phone)") : "synthetic (no live source)"); }
+    }
     if (live) { for (int i = 0; i < n; i++) six_sample_live(&out[i], samp - i, &ms, shakes); return n; }
     for (int i = 0; i < n; i++) six_sample(&out[i], samp - i, shakes);
     return n;

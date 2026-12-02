@@ -54,6 +54,8 @@ void *dm_bigstack_caller(void *ra);
 
 // Operation mode (0 handheld / 1 docked): owned by hle_oe.c, and the hid controller style follows it; the front end can switch it at runtime
 int dm_opmode(void);
+int hle_hid_connected_pads(void);              // live npads the game can see; the account layer gates player 2's second user on >= 2 (run16)
+int hle_account_is_second_user(const void *);  // player 2's second uid once the selector handed it out; 0 for NULL / unknown / the first uid (run16)
 void dm_set_opmode(int m);          // On change, push notification 30 / 31 according to the switches the game has turned on
 // Focus (1 foreground / 2 focus lost / 3 background): called by the front end on lifecycle changes; a change pushes notification 15
 void dm_focus_set(int st);
