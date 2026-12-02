@@ -713,6 +713,7 @@ void dm_switch2_ensure_started(void) {
     const char *m = getenv("DM_PAD_MERGE"); g_merge = m && atoi(m);
     m = getenv("DM_PAD_PRESS_TO_JOIN"); g_press_to_join = !g_merge && m && atoi(m);
     if (dm_switch2_start(&g_s2front)) LOG("front end: Switch 2 controllers: hold Sync on one to use it (no bonding on iOS: again after each start)");
+}
 static BOOL merge_pads_left(GCController *gone) {
     if (dm_switch2_pads()) return YES;
     for (GCController *c in GCController.controllers) if (c != gone && pad_usable(c)) return YES;
