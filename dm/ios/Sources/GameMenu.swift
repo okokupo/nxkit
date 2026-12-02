@@ -108,7 +108,7 @@ private func comboAdd(_ prefix: String) {
 private func comboMenu(_ env: String, _ i: Int, _ value: String) -> UIMenuElement {
     let keys = value.split(separator: ",").map(String.init)
     guard !keys.isEmpty else { return UIMenu(title: "组合\(i)（空）", children: [UIAction(title: "删除组合", attributes: [.destructive]) { _ in comboSet(env, []) }]) }
-    var children: [UIMenuElement] = [UIAction(title: "顺序: " + keys.joined(separator: " → "), attributes: [.disabled])]
+    var children: [UIMenuElement] = [UIAction(title: "顺序: " + keys.joined(separator: " → "), attributes: [.disabled]) { _ in }]   // display only: UIAction's handler has no default, and the cloud build died on it (2026-12-02 run9)
     children.append(UIMenu(title: "添加按键…", children: comboKeyChoices().map { k in UIAction(title: k.1) { _ in comboSet(env, keys + [k.0]) } }))
     if keys.count > 1 {
         children.append(UIAction(title: "最后一键提前") { _ in
