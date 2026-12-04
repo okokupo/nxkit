@@ -25,6 +25,7 @@ static inline void dm_motion_attach(GCController *c, int player) {
             live = 1;
         }
         dm_motion_set(player, acc, rot);
+        if (g_motion_joy_mirror) g_motion_joy_mirror(acc, rot);   // the pad playing as a sideways Joy-Con feeds its seat too (run17)
     };
 }
 // iOS turns a manual-activation controller's sensors off while the app is in the background (Control Center, the home screen) and leaves them off, so the gyro stayed dead until the
@@ -38,3 +39,8 @@ static inline void dm_motion_detach(GCController *c, int player) {
     if (mo) { mo.valueChangedHandler = nil; if (mo.sensorsRequireManualActivation) mo.sensorsActive = NO; }
     dm_motion_clear(player);
 }
+// A pad that also plays as a sideways Joy-Con (DmGamepad.m, run17) mirrors its controller motion into that Joy seat:
+// the iOS front end installs this hook when it starts; unset it stays a no-op (the Mac front end). The mirror is live
+// motion in the controller's own frame, the same totals dm_motion_set hands the player seat.
+static void (*g_motion_joy_mirror)(const float acc[3], const float rot[3]);
+static inline void dm_motion_set_joy_mirror(void (*f)(const float acc[3], const float rot[3])) { g_motion_joy_mirror = f; }
