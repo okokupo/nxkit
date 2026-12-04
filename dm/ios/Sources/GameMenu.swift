@@ -21,21 +21,19 @@ private func gameMenuItems() -> [UIMenuElement] {
     let layout = UIMenu(title: "Controller layout", options: .singleSelection, children: layouts)   // a choice's value shows in its submenu: a subtitle would make each row two lines
     var items: [UIMenuElement] = []
     var placed = false
-    var paddleSlots: [Setting] = []   // the paddle choice rows move into the v3 double-entry menus, one per side
     if let m = gameMenuModel {
         for section in m.sections {
             var rows: [UIMenuElement] = section == "Controls" ? [layout] : []
             if section == "Controls" { placed = true }
             for s in m.rowsInGame(in: section) where (s.kind == "choice" || s.kind == "toggle" || s.kind == "value") && dm_setting_live(s.env, nil) {
-                if s.env.hasPrefix("DM_SW2_GL_") || s.env.hasPrefix("DM_SW2_GR_") { paddleSlots.append(s); continue }
-                rows.append(gameMenuRow(m, s))
+                rows.append(gameMenuRow(m, s))   // the paddle rows stay in the flat list: as a 背键 submenu they were three levels deep (a choice row is itself a submenu), one past what the system menu keeps (Bug 4); run13's flat rows are the shape that showed
             }
             if !rows.isEmpty { items.append(UIMenu(options: .displayInline, children: rows)) }
-            if section == "Controls" && !paddleSlots.isEmpty { items.append(paddleMenus(m, paddleSlots)); items.append(comboMenus()) }   // the menu itself is the block: a displayInline wrapper around a submenu dropped it on device (run12's missing 背键)
+            if section == "Controls" { items.append(comboMenus()) }   // combos stay their own block: an entry menu over plain actions is two levels, which shows
         }
     }
     if !placed { items.insert(UIMenu(options: .displayInline, children: [layout]), at: 0) }
-    NSLog("[gameMenu] paddle slots %d, blocks %d", paddleSlots.count, items.count)
+    NSLog("[gameMenu] blocks %d", items.count)
     return items
 }
 
@@ -69,11 +67,6 @@ private func paddleChoices(_ fallback: [[String]]) -> [[String]] {
                                    ("ZL", "ZL"), ("ZR", "ZR"), ("PLUS", "Plus"), ("MINUS", "Minus"), ("LS", "Left stick"), ("RS", "Right stick")]
     if caps & 0x4 != 0 { all += [("LEFT", "D-pad left"), ("UP", "D-pad up"), ("RIGHT", "D-pad right"), ("DOWN", "D-pad down")] }   // S2_CAP_DPAD
     return all.map { [$0, $1] }
-}
-
-// Chen's menu v3 (2026-12-02) nested 背键 four menus deep, and the system menu dropped the deep levels on device (Bug 4, run16): the paddle slots hang directly off the 背键 menu, as in run13's known-good shape, and combos live in a sibling 组合键 block (comboMenus) whose children are actions only. A combo fires its keys in order on the beat (DM_SW2_SEQ_MS); they persist in UserDefaults ("launcher.DM_SW2_GLC_n"), not the settings screen: the launcher stays untouched
-private func paddleMenus(_ m: LauncherModel, _ slots: [Setting]) -> UIMenuElement {
-    return UIMenu(title: "背键", children: slots.map { gameMenuRow(m, $0) })
 }
 
 // 组合键 as a sibling top-level block: one action per existing combo, plus add actions; editing opens an alert instead of nested menus
