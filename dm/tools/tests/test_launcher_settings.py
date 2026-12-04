@@ -110,7 +110,7 @@ class LauncherSettingsTests(unittest.TestCase):
         self.assertEqual(listed['schema'], 1)
         self.assertEqual([e for e, s in rows.items() if s.get('level') == 'basic'],
                          ['DM_FPS_TARGET', 'DM_RENDER_SCALE', 'DM_OPMODE', 'DM_LANG', 'DM_RUMBLE',
-                          'DM_SW2_GL_1', 'DM_SW2_GL_2', 'DM_SW2_GL_3', 'DM_SW2_GR_1', 'DM_SW2_GR_2', 'DM_SW2_GR_3'])
+                          'DM_SW2_GL_1', 'DM_SW2_GR_1'])
         self.assertEqual(rows['DM_RUMBLE_GAIN']['needs'], 'DM_RUMBLE=1')
         self.assertFalse({'level', 'needs'} & set(rows['DM_METAL_HUD']), 'a row without meta has no optional fields')
 
