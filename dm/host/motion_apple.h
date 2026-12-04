@@ -7,6 +7,13 @@
 #include <stdlib.h>
 #include "dm_input.h"
 
+// A pad that also plays as a sideways Joy-Con (DmGamepad.m, run17) mirrors its controller motion into that Joy seat:
+// the iOS front end installs this hook when it starts; unset it stays a no-op (the Mac front end). The mirror is live
+// motion in the controller's own frame, the same totals dm_motion_set hands the player seat. Declared before
+// dm_motion_attach, which calls it (run17's cloud build failed on the use before declaration).
+static void (*g_motion_joy_mirror)(const float acc[3], const float rot[3]);
+static inline void dm_motion_set_joy_mirror(void (*f)(const float acc[3], const float rot[3])) { g_motion_joy_mirror = f; }
+
 static inline void dm_motion_attach(GCController *c, int player) {
     const char *e = getenv("DM_MOTION"); if (e && !atoi(e)) return;
     GCMotion *mo = c.motion;
@@ -39,8 +46,3 @@ static inline void dm_motion_detach(GCController *c, int player) {
     if (mo) { mo.valueChangedHandler = nil; if (mo.sensorsRequireManualActivation) mo.sensorsActive = NO; }
     dm_motion_clear(player);
 }
-// A pad that also plays as a sideways Joy-Con (DmGamepad.m, run17) mirrors its controller motion into that Joy seat:
-// the iOS front end installs this hook when it starts; unset it stays a no-op (the Mac front end). The mirror is live
-// motion in the controller's own frame, the same totals dm_motion_set hands the player seat.
-static void (*g_motion_joy_mirror)(const float acc[3], const float rot[3]);
-static inline void dm_motion_set_joy_mirror(void (*f)(const float acc[3], const float rot[3])) { g_motion_joy_mirror = f; }
