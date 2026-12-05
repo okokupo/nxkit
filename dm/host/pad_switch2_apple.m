@@ -186,6 +186,7 @@ static s2_pad *s2_pad_for(uint16_t pid) {   // a Joy-Con joins a pad that has th
         S2Session *s = w; if (!s) return;
         uint16_t vid, pid; char serial[15];
         if (!info || !s2_info_parse(info.bytes, info.length, &vid, &pid, serial) || vid != S2_VENDOR_ID) { [s fail:@"the controller did not answer the identity read"]; return; }
+        if (pid != S2_PID_PRO && pid != S2_PID_JOYCON_L && pid != S2_PID_JOYCON_R) { [s fail:[NSString stringWithFormat:@"identifies as 0x%04x, not a Switch 2 controller (a Joy-Con 1's PID is 0x2006/0x2007)", pid]]; return; }   // a pad whose advertisement passed the gate but whose identity says otherwise (a clone advertising Switch 2): named honestly and dropped instead of living under a borrowed name
         if (pid != s->_pid) LOG("[sw2] advertised 0x%04x but identifies as 0x%04x", s->_pid, pid);
         s->_pid = pid; memcpy(s->_serial, serial, sizeof s->_serial);
         void (^calibrate0)(void) = ^{ S2Session *a = w; if (!a) return;

@@ -745,7 +745,20 @@ static void pad_unlisten(GCController *c) {
     if (c.extendedGamepad) c.extendedGamepad.valueChangedHandler = nil;
     else pad_live_input(c).elementValueDidChangeHandler = nil;
 }
-static const char *pad_name(GCController *c) { return c.vendorName.UTF8String ?: "?"; }
+static const char *pad_name(GCController *c) {
+    // iOS 26's vendorName for a Joy-Con 1 carries the Switch 2 name (Chen's pad showed as "Joy-Con 2"): build the name from the
+    // stable productCategory instead, and keep vendorName only as the fallback for pads this cannot classify
+    NSString *k = c.productCategory;
+    BOOL pair = [k containsString:@"(L/R)"];
+    if ([k containsString:@"Joy-Con"]) {
+        if (pair) return "Joy-Con (L/R)";
+        if ([k containsString:@"(L)"]) return "Joy-Con (L)";
+        if ([k containsString:@"(R)"]) return "Joy-Con (R)";
+        return "Joy-Con";
+    }
+    if ([k isEqualToString:@"Switch Pro Controller"]) return "Pro Controller";
+    return c.vendorName.UTF8String ?: "?";
+}
 static void npad_name(int p, char *out, size_t cap) { uint32_t id = dm_player_npad(p); if (id == 0x20) snprintf(out, cap, "handheld"); else snprintf(out, cap, "%u", id); }
 // Switch 2 controllers over Bluetooth LE (pad_switch2_apple.h, shared with the Mac front end): a pad is a player's controller as a GameController one is, in the same slots.
 // iOS cannot give the transport this device's Bluetooth address, so a controller is used without bonding: hold Sync on it after each start of the game
