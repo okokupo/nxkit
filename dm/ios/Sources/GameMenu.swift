@@ -40,7 +40,7 @@ private func gameMenuItems() -> [UIMenuElement] {
 private func gameMenuRow(_ m: LauncherModel, _ s: Setting) -> UIMenuElement {
     let now = m.values[s.env] ?? s.def, fixed = m.fixed.contains(s.env)
     let attributes: UIMenuElement.Attributes = fixed ? .disabled : []
-    func pick(_ v: String) { m.choose(s, v); _ = dm_setting_live(s.env, v) }
+    func pick(_ v: String) { m.choose(s, v) }   // choose applies the live ones itself (run19); calling dm_setting_live here too double-applied
     if s.kind == "value" {
         // v20: a free numeric field (DM_CHEAT_RES_VALUE): shows the current value, opens a keypad dialog
         let a = UIAction(title: "\(s.label): \(now)", attributes: attributes) { _ in askValue(m, s) }

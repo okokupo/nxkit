@@ -72,6 +72,14 @@ static CHHapticPattern *simple_pattern(dm_haptic_level level, NSError **error) {
 // low band at 0.1-0.4 all race long: 0.45 leaves crashes and drifts). The mapping stays linear by default: the opposite need, low levels that
 // rotating motors do not render at all (Breath of the Wild's charged attack on an Xbox controller), is open (docs/reference/services.md)
 static float rumble_min;
+static void env_refresh(void) {   // run19: re-read per rumble command — the launcher's sliders and the in-game toggle take hold at once (the value only ever comes from these envs)
+    const char *e = getenv("DM_RUMBLE_GAIN");
+    if (e) { float v = strtof(e, NULL); if (isfinite(v)) gain = fmaxf(0, fminf(16, v)); }
+    e = getenv("DM_RUMBLE_MIN");
+    if (e) { float v = strtof(e, NULL); if (isfinite(v)) rumble_min = fmaxf(0, fminf(0.9f, v)); }
+    e = getenv("DM_RUMBLE");
+    if (e) { static int last = -1; int on = atoi(e) != 0; if (on != last) { dm_haptics_set_enabled(on); last = on; } }   // the run19 gear-menu toggle rides this too (front_ios just setenv's)
+}
 static float controller_level(float x) {
     x = isfinite(x) ? fmaxf(0, fminf(1, x)) : 0;
     return x <= rumble_min ? 0 : (x - rumble_min) / (1 - rumble_min);
@@ -283,6 +291,7 @@ static void ds4_send(int p) {
 static void ds4_apply(dm_haptic_state s) {
     ds4_out *o = &ds4[s.player];
     if (!o->dev) return;
+    env_refresh();
     const dm_vibration *l = &s.motor[0], *r = &s.motor[1];
     o->motor[0] = (uint8_t)lrintf(controller_level((0.85f * l->amplitude_low + 0.15f * r->amplitude_low) * gain) * 255);
     o->motor[1] = (uint8_t)lrintf(controller_level((0.15f * l->amplitude_high + 0.85f * r->amplitude_high) * gain) * 255);
@@ -340,6 +349,7 @@ static BOOL ds4_route(int p, GCController *controller) {
 
 static void (*sinks[DM_PLAYERS])(const dm_haptic_state *);   // a player's own output instead of engines (dm_haptics_apple_set_sink)
 static void sink_apply(dm_haptic_state s) {   // on the queue: Rumble strength and cutoff, as the engines get them
+    env_refresh();
     for (int m = 0; m < 2; m++) { s.motor[m].amplitude_low = controller_level(s.motor[m].amplitude_low * gain); s.motor[m].amplitude_high = controller_level(s.motor[m].amplitude_high * gain); }
     sinks[s.player](&s);
 }

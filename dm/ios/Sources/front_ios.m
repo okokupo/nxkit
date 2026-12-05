@@ -290,6 +290,15 @@ bool dm_setting_live(const char *env, const char *value) {
     if (!strcmp(env, "DM_SHOW_FPS")) { if (value) [g_root showFPS:atoi(value) != 0]; return true; }
     if (!strcmp(env, "DM_TOUCH_HAPTICS")) { if (value) dm_gamepad_touch_feedback(atoi(value) != 0); return true; }
     if (!strcmp(env, "DM_RUMBLE")) { if (value) { dm_haptics_set_enabled(atoi(value) != 0); LOG("front end: game rumble %s (in-game menu)", atoi(value) ? "on" : "off"); } return true; }
+    if (!strcmp(env, "DM_PRO_AS_JOY")) {
+        // run19: the mirror toggle joined the in-game gear menu — live now (read_pad/s2pad_read re-read the env every frame). This drops the
+        // sideways-Joy-Con view the pad holds so the flip is clean; the startup-screen toggle rides the same reset through the next frame.
+        if (value) dm_gamepad_pro_joy_reset();
+        return true;
+    }
+    if (!strcmp(env, "DM_RUMBLE_GAIN") || !strcmp(env, "DM_RUMBLE_MIN")) return true;   // run19: live — haptics_apple re-reads them per rumble command
+    if (!strcmp(env, "DM_STICK_DEADZONE_L") || !strcmp(env, "DM_STICK_DEADZONE_R")) return true;   // run19: live — stick_deadzone.h reads them per input event
+    if (!strcmp(env, "DM_SW2_MOTION")) { if (value) dm_switch2_motion_live(atoi(value) != 0); return true; }   // run19: the pad's own gyro feeds the seats or steps aside for the phone's
     if (!strncmp(env, "DM_SW2_GL_", 9) || !strncmp(env, "DM_SW2_GR_", 9)) { if (value) dm_switch2_paddle_live(env, value); return true; }   // the Switch 2 back paddles (the NULL query only lists them)
     if (!strncmp(env, "DM_CHEAT_", 9)) {
         // In-game gear-menu toggles (settings.tsv rows behind fixups:DM_CHEATS). LauncherSettings.choose has

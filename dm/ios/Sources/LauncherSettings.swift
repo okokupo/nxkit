@@ -119,7 +119,21 @@ final class LauncherModel: ObservableObject {
     func choose(_ s: Setting, _ v: String) {
         guard !fixed.contains(s.env), s.accepts(v) else { return }
         values[s.env] = v; store(s, v); setenv(s.env, v, 1)
+        #if os(iOS)
+        if dm_setting_live(s.env, nil) { _ = dm_setting_live(s.env, v) }   // run19: every live setting applies from the gear menu's own paths too
+        #endif
         fputs("launcher: \(s.env)=\(v) (in-game menu)\n", stderr)
+    }
+
+    // A binding write from the settings screen (LauncherRow.swift): saved as usual and put in the environment at once — so the settings that read
+    // their env hot (the deadzones, the rumble gain, the Switch 2 motion toggle) take hold while the game runs, no restart (run19). On iOS a
+    // setting the front end applies live (dm_setting_live) goes through that path as well; on the Mac there is no such front end.
+    func setLive(_ s: Setting, _ v: String) {
+        guard !fixed.contains(s.env), s.accepts(v) else { return }
+        values[s.env] = v; store(s, v); setenv(s.env, v, 1)
+        #if os(iOS)
+        if dm_setting_live(s.env, nil) { _ = dm_setting_live(s.env, v) }
+        #endif
     }
 
     // DM_LAUNCHER=0: no screen, but the saved choices still apply (only DM_SAVED_CHOICES=0 ignores them); nothing is written
