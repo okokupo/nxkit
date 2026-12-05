@@ -983,7 +983,8 @@ static void s2pad_read(s2_pad *d) {
         dm_joy_set(p, js, m & 0xffffull, st[0], st[1]);
         atomic_store(&g_joy_seat_side[p], js);
         atomic_store(&g_pro_joy_player, p);
-        atomic_store(&g_pro_motion_live, 1);   // its sensor feeds the seat (pad_switch2_apple.m's report), the phone's gyro steps aside
+        const char *me = getenv("DM_SW2_MOTION");   // the seat's sensor rides the pad's own gyro (pad_switch2_apple.m's report) only while that is on;
+        atomic_store(&g_pro_motion_live, !me || atoi(me));   // with it off the phone's gyro keeps the seat fed instead
         return;   // the game sees the Joy-Con only: no full-key pad behind it
     }
     if (g_merge) dm_pad_set(m, st[0], st[1], st[2], st[3]); else dm_pad_set_player(p, m, st[0], st[1], st[2], st[3]);
