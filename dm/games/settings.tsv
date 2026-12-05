@@ -33,7 +33,9 @@ DM_SW2_RUMBLE	toggle	-	1	always	Controls	Switch 2 震动	Switch 2 Pro Controller
 DM_PRO_AS_JOY	choice	off=关,left=左 Joy-Con,right=右 Joy-Con	off	always	Controls	Pro 手柄伪装横持 Joy-Con	普通 iOS 手柄（Pro Controller 2、Backbone 等）也能当一个横持 Joy-Con 玩需要它的游戏（空前盛会）。手柄自身体感有效时驱动 Joy-Con 的传感器，否则用手机陀螺仪兜底。
 DM_SW2_GC_TRIGGER	range	0:255:16	64	always	Controls	GameCube 扳机	NSO GameCube 手柄的模拟扳机按到多深算按下的行程（报告计数）
 DM_RUMBLE	toggle	-	1	always	Controls	游戏震动		level=basic
-DM_RUMBLE_GAIN	range	0:3:0.1	1.0	always	Controls	震动强度		needs=DM_RUMBLE=1
+DM_RUMBLE_GAIN	range	0:16:0.5	1.0	always	Controls	震动强度		needs=DM_RUMBLE=1
+DM_STICK_DEADZONE_L	choice	default=默认,0=关,5=5%,10=10%,15=15%,20=20%,25=25%,30=30%,40=40%,50=50%	default	always	Controls	左摇杆死区	漂移/磨损摇杆的径向死区（% 行程）	
+DM_STICK_DEADZONE_R	choice	default=默认,0=关,5=5%,10=10%,15=15%,20=20%,25=25%,30=30%,40=40%,50=50%	default	always	Controls	右摇杆死区	漂移/磨损摇杆的径向死区（% 行程）	
 DM_RUMBLE_MIN	range	0:0.9:0.05	0	always	Controls	震动下限
 DM_PAD_PRESS_TO_JOIN	toggle	-	0	always	Controls	按按键加入
 DM_SW2	toggle	-	0	always	Controls	Switch 2 手柄	蓝牙游玩 Joy-Con 2 和 Pro Controller 2：游戏中长按一只手柄的 Sync 键配对（iPhone/iPad 每次启动后都要按一次）。系统会请求一次蓝牙权限。

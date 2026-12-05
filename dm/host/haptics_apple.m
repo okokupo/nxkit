@@ -509,8 +509,8 @@ void dm_haptics_apple_init(void) {
     dispatch_once(&once, ^{
         queue = dispatch_queue_create("dm.rumble", DISPATCH_QUEUE_SERIAL);
         dispatch_queue_set_specific(queue, &queue, &queue, NULL);
-        const char *e = getenv("DM_RUMBLE_GAIN");
-        if (e) { float v = strtof(e, NULL); if (isfinite(v)) gain = fmaxf(0, fminf(3, v)); }
+        const char *e = getenv("DM_RUMBLE_GAIN");   // ceiling 16 (was 3): Switch 2 games author quiet effects (OoT hits 0.02-0.07) a real Pro renders 2-3x too weak at 3 (seedds #2148/#3628)
+        if (e) { float v = strtof(e, NULL); if (isfinite(v)) gain = fmaxf(0, fminf(16, v)); }
         e = getenv("DM_RUMBLE_MIN");
         if (e) { float v = strtof(e, NULL); if (isfinite(v)) rumble_min = fmaxf(0, fminf(0.9f, v)); }
         e = getenv("DM_RUMBLE");
