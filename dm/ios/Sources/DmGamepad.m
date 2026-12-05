@@ -974,6 +974,18 @@ static void s2pad_read(s2_pad *d) {
     }
     if (cp_poll()) return;   // the controller applet's prompt has the controllers (front_ctrl_support)
     if (m) merge_rumble_to_s2(1);
+    int js = pro_as_joy_side();
+    if (js >= 0 && !g_merge && d->st.pro.have && !(d->st.left.have || d->st.right.have)) {   // run18: a lone Pro Controller 2 also plays as one sideways Joy-Con (the game's JoyLeft / JoyRight view),
+        // the same job the GameController path's read_pad does; here the pad arrives over our own Switch 2 transport, so the mirror rides this report instead.
+        // The pad goes in raw: joy_side_remap (hle_hid.c) turns the upright face keys into the sideways layout's directions. The rumble sink stays (attach set it):
+        // the game's JoyLeft / JoyRight vibration handles resolve to this player and reach the pad over Bluetooth.
+        dm_joy_attach(p, 1u << js);
+        dm_joy_set(p, js, m & 0xffffull, st[0], st[1]);
+        atomic_store(&g_joy_seat_side[p], js);
+        atomic_store(&g_pro_joy_player, p);
+        atomic_store(&g_pro_motion_live, 1);   // its sensor feeds the seat (pad_switch2_apple.m's report), the phone's gyro steps aside
+        return;   // the game sees the Joy-Con only: no full-key pad behind it
+    }
     if (g_merge) dm_pad_set(m, st[0], st[1], st[2], st[3]); else dm_pad_set_player(p, m, st[0], st[1], st[2], st[3]);
 }
 static int s2pad_attach(s2_pad *d) {   // 1: kept (a player, or waiting for its first button press); 0: no free player (pad_switch2_apple.h)
@@ -996,6 +1008,12 @@ static void s2pad_detach(s2_pad *d) {   // d is already off the transport's list
     }
     int p = pad_slot_free(&g_slots, d); char nb[16]; if (p < 0) { [g_view padsChanged:nil]; cp_poll(); return; }   // one that had not joined: one fewer waiting
     dm_haptics_apple_set_sink(p, NULL);
+    int js = pro_as_joy_side();
+    if (js >= 0 && !(d->st.left.have || d->st.right.have)) {   // run18: the mirrored Joy-Con seat goes with the pad; the phone's gyro takes the seat back over
+        dm_joy_attach(p, 0);
+        atomic_store(&g_joy_seat_side[p], -1);
+        if (atomic_load(&g_pro_joy_player) == p) { atomic_store(&g_pro_joy_player, -1); atomic_store(&g_pro_motion_live, 0); }
+    }
     npad_name(p, nb, sizeof nb); LOG("controller '%s' (Bluetooth) disconnected: player %d (npad %s) is free", d->name, p + 1, nb);
     dm_pad_set_player(p, 0, 0, 0, 0, 0);
     dm_pad_players(pad_slot_mask(&g_slots));

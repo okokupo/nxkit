@@ -362,6 +362,13 @@ static s2_pad *s2_pad_for(uint16_t pid) {   // a Joy-Con joins a pad that has th
         const int8_t *map = g_map_set ? g_map : s2_pad_map(&_pad->st, dev);
         float acc[3], rot[3]; s2_motion(r.raw, map, _rest.have ? _rest.bias : NULL, g_gyro, acc, rot);
         dm_motion_set_hid(player, acc, rot, ts);
+        // run18: a Pro Controller 2 playing as a sideways Joy-Con (DM_PRO_AS_JOY, DmGamepad.m's s2pad_read) feeds its seat's own sensor from this same sample,
+        // so the game reads the pad's real motion on the JoyLeft / JoyRight handle and the phone's gyro stays out of the way
+        if (_pid == S2_PID_PRO) {
+            const char *pe = getenv("DM_PRO_AS_JOY");
+            int js = pe && !strcmp(pe, "left") ? 0 : pe && !strcmp(pe, "right") ? 1 : -1;
+            if (js >= 0) dm_motion_set_joy(player, js, acc, rot, ts);
+        }
     }
     if (_pid == S2_PID_PRO || !g_joy || player < 0) return;
     int right = _pid == S2_PID_JOYCON_R;

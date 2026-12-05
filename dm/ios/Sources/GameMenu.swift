@@ -63,9 +63,10 @@ private func gameMenuRow(_ m: LauncherModel, _ s: Setting) -> UIMenuElement {
 private func paddleChoices(_ fallback: [[String]]) -> [[String]] {
     let caps = dm_switch2_pads_caps()
     guard caps != 0 else { return fallback }
-    var all: [(String, String)] = [("-", "Off"), ("A", "A"), ("B", "B"), ("X", "X"), ("Y", "Y"), ("L", "L"), ("R", "R"),
-                                   ("ZL", "ZL"), ("ZR", "ZR"), ("PLUS", "Plus"), ("MINUS", "Minus"), ("LS", "Left stick"), ("RS", "Right stick")]
-    if caps & 0x4 != 0 { all += [("LEFT", "D-pad left"), ("UP", "D-pad up"), ("RIGHT", "D-pad right"), ("DOWN", "D-pad down")] }   // S2_CAP_DPAD
+    // 选项文案与 settings.tsv 一致（run18）：此前这里硬编码英文（Off / Left stick…），手柄一连背键行就变英文——Chen 的「汉化时有时无」就是它
+    var all: [(String, String)] = [("-", "关"), ("A", "A"), ("B", "B"), ("X", "X"), ("Y", "Y"), ("L", "L"), ("R", "R"),
+                                   ("ZL", "ZL"), ("ZR", "ZR"), ("PLUS", "+键"), ("MINUS", "-键"), ("LS", "左摇杆(按)"), ("RS", "右摇杆(按)")]
+    if caps & 0x4 != 0 { all += [("LEFT", "十字键左"), ("UP", "十字键上"), ("RIGHT", "十字键右"), ("DOWN", "十字键下")] }   // S2_CAP_DPAD
     return all.map { [$0, $1] }
 }
 
@@ -79,7 +80,9 @@ private func comboMenus() -> UIMenuElement {
         }
         children.append(UIAction(title: "添加\(side)组合键") { _ in comboAdd(prefix) })   // appends "A" to the first free slot; edit it from its row on the next open
     }
-    return UIMenu(title: "组合键", children: children)
+    // iOS 26 swallows a titled submenu here (Bug 4's family: the paddle rows went through the same wall as a submenu; flat rows show), so the combos lie flat like them:
+    // each existing combo as its row, plus the two add actions, directly in the list
+    return UIMenu(options: .displayInline, children: children)
 }
 
 // A combo edits through a UIAlertController text field ("A,B,X", fired left to right) instead of nested menus: the system menu drops subtrees deeper than two levels on device (Bug 4, run16). Unknown names are dropped; clearing the field deletes the combo
