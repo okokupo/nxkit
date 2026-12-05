@@ -28,7 +28,7 @@ DM_TOUCH_HAPTICS	toggle	-	1	platform:ios	Controls	触屏反馈
 DM_PAD_GL	choice	none=无,b=B（冲刺/取消）,a=A（跳跃/确认）,y=Y,x=X,lstick=左摇杆按下 (L3),rstick=右摇杆按下 (R3),zl=ZL 扳机,zr=ZR 扳机	none	always	Controls	左背键
 DM_PAD_GR	choice	none=无,b=B（冲刺/取消）,a=A（跳跃/确认）,y=Y,x=X,lstick=左摇杆按下 (L3),rstick=右摇杆按下 (R3),zl=ZL 扳机,zr=ZR 扳机	none	always	Controls	右背键
 DM_SW2_DEADZONE	range	0:120:5	40	always	Controls	Switch 2 摇杆死区	Switch 2 手柄摇杆中心的原始计数死区
-DM_SW2_MOTION	toggle	-	0	always	Controls	Switch 2 体感	Switch 2 Pro Controller 的六轴陀螺仪+加速度计输入（实验性）
+DM_SW2_MOTION	toggle	-	0	always	Controls	Switch 2 体感	Switch 2 手柄（Pro 2 / Joy-Con 2）的六轴陀螺仪+加速度计输入（实验性）
 DM_SW2_RUMBLE	toggle	-	1	always	Controls	Switch 2 震动	Switch 2 Pro Controller 的 HD 震动
 DM_PRO_AS_JOY	choice	off=关,left=左 Joy-Con,right=右 Joy-Con	off	always	Controls	Pro 手柄伪装横持 Joy-Con	普通 iOS 手柄（Pro Controller 2、Backbone 等）也能当一个横持 Joy-Con 玩需要它的游戏（空前盛会）。手柄自身体感有效时驱动 Joy-Con 的传感器，否则用手机陀螺仪兜底。
 DM_SW2_GC_TRIGGER	range	0:255:16	64	always	Controls	GameCube 扳机	NSO GameCube 手柄的模拟扳机按到多深算按下的行程（报告计数）

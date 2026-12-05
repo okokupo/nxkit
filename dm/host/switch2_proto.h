@@ -529,11 +529,12 @@ static inline const s2_dev *s2_pad_motion_dev(const s2_pad_state *p, int want_ri
 // Measured on a right Joy-Con 2 held upright (stick on top, face toward the ceiling): raw x right, y forward, z up, and the gyro channels are right-handed rotations about the same
 // axes (tilting the top away: gyro x -83 degrees; turning left: gyro z +115; leaning the right side down: gyro y +104). So the pair's map is the identity for rotation and
 // the negated specific force for gravity. A Joy-Con held alone is turned a quarter turn about the up axis: the right one with its top to the player's left (the Pro Controller 1
-// map of motion_pro.h), the left one with its top to the right. The Pro Controller 2's frame is not measured: it takes the Pro Controller 1's map.
+// map of motion_pro.h), the left one with its top to the right. The Pro Controller 2's frame matches the pair's (one ICM-42670-P, gyro shares the accelerometer's axes; NX2Apple
+// #1238 / seedds: the Pro 1 map it took before turned a forward tilt into a roll of about 50 degrees).
 static const int8_t s2_map_pair[6] = {-1, -2, -3, 4, 5, 6};
 static const int8_t s2_map_right_alone[6] = {2, -1, -3, -5, 4, 6};
 static const int8_t s2_map_left_alone[6] = {-2, 1, -3, 5, -4, 6};
-static const int8_t s2_map_pro[6] = {2, -1, -3, -5, 4, 6};
+static const int8_t s2_map_pro[6] = {-1, -2, -3, 4, 5, 6};
 static inline const int8_t *s2_pad_map(const s2_pad_state *p, const s2_dev *dev) {
     if (p->pro.have) return s2_map_pro;
     if (p->left.have && p->right.have) return s2_map_pair;
