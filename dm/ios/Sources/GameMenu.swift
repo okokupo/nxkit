@@ -25,11 +25,16 @@ private func gameMenuItems() -> [UIMenuElement] {
         for section in m.sections {
             var rows: [UIMenuElement] = section == "Controls" ? [layout] : []
             if section == "Controls" { placed = true }
+            var comboPlaced = false
             for s in m.rowsInGame(in: section) where (s.kind == "choice" || s.kind == "toggle" || s.kind == "value") && dm_setting_live(s.env, nil) {
+                // run19: 组合键 as one row ("组合键 ›") inside the Controls block, right before the paddle rows. r18 had it as a sibling inline block after them and it never
+                // showed on device (Chen's r18 screenshot: 左背键 1 / 右背键 1 yes, 添加左组合键 no); a titled row is the shape 按键布局 and the paddle rows already show in, and
+                // it sits above the paddle rows instead of at the menu's foot (where it may simply have been below the fold)
+                if section == "Controls" && !comboPlaced && (s.env.hasPrefix("DM_SW2_GL_") || s.env.hasPrefix("DM_SW2_GR_")) { rows.append(comboMenuRow()); comboPlaced = true }
                 rows.append(gameMenuRow(m, s))   // the paddle rows stay in the flat list: as a 背键 submenu they were three levels deep (a choice row is itself a submenu), one past what the system menu keeps (Bug 4); run13's flat rows are the shape that showed
             }
             if !rows.isEmpty { items.append(UIMenu(options: .displayInline, children: rows)) }
-            if section == "Controls" { items.append(comboMenus()) }   // combos stay their own block: an entry menu over plain actions is two levels, which shows
+            if section == "Controls" && !comboPlaced { rows.append(comboMenuRow()) }   // no paddle rows on offer: the combos still get their row
         }
     }
     if !placed { items.insert(UIMenu(options: .displayInline, children: [layout]), at: 0) }
@@ -71,7 +76,9 @@ private func paddleChoices(_ fallback: [[String]]) -> [[String]] {
 }
 
 // 组合键 as a sibling top-level block: one action per existing combo, plus add actions; editing opens an alert instead of nested menus
-private func comboMenus() -> UIMenuElement {
+// 组合键 as one titled row opening its own list (one action per existing combo, plus the add actions; editing opens an alert instead of nested menus).
+// run19: this was a sibling displayInline block in r18 and never showed on device (see gameMenuItems); the row's depth is 按键布局's, which shows
+private func comboMenuRow() -> UIMenuElement {
     var children: [UIMenuElement] = []
     for (prefix, side) in [("DM_SW2_GLC", "左"), ("DM_SW2_GRC", "右")] {
         for i in 1...8 where comboValue("\(prefix)_\(i)") != nil {
@@ -80,9 +87,7 @@ private func comboMenus() -> UIMenuElement {
         }
         children.append(UIAction(title: "添加\(side)组合键") { _ in comboAdd(prefix) })   // appends "A" to the first free slot; edit it from its row on the next open
     }
-    // iOS 26 swallows a titled submenu here (Bug 4's family: the paddle rows went through the same wall as a submenu; flat rows show), so the combos lie flat like them:
-    // each existing combo as its row, plus the two add actions, directly in the list
-    return UIMenu(options: .displayInline, children: children)
+    return UIMenu(title: "组合键", children: children)
 }
 
 // A combo edits through a UIAlertController text field ("A,B,X", fired left to right) instead of nested menus: the system menu drops subtrees deeper than two levels on device (Bug 4, run16). Unknown names are dropped; clearing the field deletes the combo
