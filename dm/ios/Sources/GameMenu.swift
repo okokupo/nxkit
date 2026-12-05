@@ -33,8 +33,8 @@ private func gameMenuItems() -> [UIMenuElement] {
                 if section == "Controls" && !comboPlaced && (s.env.hasPrefix("DM_SW2_GL_") || s.env.hasPrefix("DM_SW2_GR_")) { rows.append(comboMenuRow()); comboPlaced = true }
                 rows.append(gameMenuRow(m, s))   // the paddle rows stay in the flat list: as a 背键 submenu they were three levels deep (a choice row is itself a submenu), one past what the system menu keeps (Bug 4); run13's flat rows are the shape that showed
             }
-            if !rows.isEmpty { items.append(UIMenu(options: .displayInline, children: rows)) }
-            if section == "Controls" && !comboPlaced { rows.append(comboMenuRow()) }   // no paddle rows on offer: the combos still get their row
+            if section == "Controls" && !comboPlaced { rows.append(comboMenuRow()) }   // no paddle rows on offer: the combos still get their row. Before the block is built: the menu takes a copy of
+            if !rows.isEmpty { items.append(UIMenu(options: .displayInline, children: rows)) }   // the array, so a row appended after this line is in no menu (run19 gate caught the old order doing exactly that)
         }
     }
     if !placed { items.insert(UIMenu(options: .displayInline, children: [layout]), at: 0) }
