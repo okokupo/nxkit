@@ -20,6 +20,7 @@ static int g_verbose, g_motion_right = 1, g_motion = 1, g_active = 1, g_joy = 1;
 static float g_gyro = S2_GYRO_RAD;
 static int8_t g_map[6];
 static int g_map_set;               // DM_SW2_MAP overrides the per-layout maps
+static int g_joy_turn = -1;         // DM_SW2_MOTION_TURN: the quarter turns a Pro Controller 2's sample takes for the sideways Joy-Con seat it plays as (s2_joy_turn); -1 the seat's own
 static uint8_t g_host[6];           // this host's Bluetooth address, little endian, as a bonded controller's wake advertisement carries it
 static int g_host_known;
 
@@ -39,7 +40,7 @@ void dm_switch2_rumble(const dm_haptic_state *st) {
     os_unfair_lock_lock(&g_rlog_lock); s2_rumble_log_add(&g_rlog[st->player], t, m); os_unfair_lock_unlock(&g_rlog_lock);
 }
 static NSTimer *g_rumble_timer;
-static struct { uint64_t last, maxgap, ticks, sent, busy, t0; } g_rstat;   // DM_SW2_VERBOSE: the rumble tick's spacing and the packets sent, each second
+static struct { uint64_t last, maxgap, ticks, sent, busy, late, again, forced, novib, t0; } g_rstat;   // DM_SW2_VERBOSE: the rumble tick's spacing and the packets sent, each second; late: ticks more than 30 ms apart, again: pulses replayed after a lost packet, forced: written after 300 ms without room, novib: ticks of a controller connected without a vibration characteristic
 // One sample as the console treats it before coding: both bands scaled so that they add up to at most 0.98 (switch2_proto.h s2_rumble_cap)
 static void s2_rumble_limit(s2_haptic *v) { float lo = v->lf_amp / 1023.f, hi = v->hf_amp / 1023.f; s2_rumble_cap(&lo, &hi); v->lf_amp = s2_amp_code(lo); v->hf_amp = s2_amp_code(hi); }
 
@@ -92,6 +93,7 @@ static s2_pad *s2_pad_for(uint16_t pid) {   // a Joy-Con joins a pad that has th
     NSTimer *_tick; uint64_t _reports; BOOL _handshaken; s2_rest _rest;
     s2_clock _clk; uint64_t _lost; char _serial[15]; uint64_t _restSaved;   // sample times from the controller's clock; the serial its learned gyro offset is kept under
     CBCharacteristic *_vib; uint8_t _vseq; int _offLeft; s2_rumble_cursor _rcur;   // _rcur: where this controller is in its player's rumble log
+    s2_haptic _keepA, _keepB; BOOL _keepOn; int _busyTicks;   // the strongest sample of the last packet the link had no room for, until one goes out (switch2_proto.h, s2_rumble_again); ticks in a row without room
     // The console's own command path (switch2_proto.h): its vibration + command channel and its side report. _viaVc: the first command got no answer on _wr before any reply
     // came back, so commands go to _vc from then on, and the side report gives its buttons, stick and motion (_sm: the last orientation of its compact motion)
     CBCharacteristic *_vc, *_side; BOOL _viaVc, _replied; s2_side_motion _sm;
@@ -116,6 +118,7 @@ static s2_pad *s2_pad_for(uint16_t pid) {   // a Joy-Con joins a pad that has th
 }
 - (void)teardown {
     [_tick invalidate]; _tick = nil;
+    _keepOn = NO;   // what a lost packet carried does not cross a reconnect
     if (_pad) {
         s2_pad *p = _pad; _pad = NULL;
         int player = s2_player(p);
@@ -296,6 +299,7 @@ static s2_pad *s2_pad_for(uint16_t pid) {   // a Joy-Con joins a pad that has th
     s2_dev *d = s2_dev_of(p, _pid); memset(d, 0, sizeof *d);
     d->have = 1; d->pid = _pid; d->cal[0] = _cal[0]; d->cal[1] = _cal[1];
     _pad = p; _live = YES; _handshaken = YES;
+    if (_vib) LOG("[sw2] %s: vibration characteristic found; one write without response carries up to %lu bytes on this link (a rumble packet is 33)", s2_kind(_pid), (unsigned long)[_peripheral maximumWriteValueLengthForType:CBCharacteristicWriteWithoutResponse]);   // not found yet: nothing here; the rumble line (DM_SW2_VERBOSE) counts its ticks without one
     s2_rumble_timer();
     if (fresh) {
         if (!g_front.attach || !g_front.attach(p)) { LOG("[sw2] %s: no free player, not used", s2_kind(_pid)); [self fail:@"all players are taken"]; return; }
@@ -317,10 +321,14 @@ static s2_pad *s2_pad_for(uint16_t pid) {   // a Joy-Con joins a pad that has th
     }];
 }
 // Every 15 ms: this controller's share of the player's motors (s2_rumble_pick) over its next three 5 ms slots (switch2_proto.h, Rumble timing).
-// A buzz ends with three packets of silence, since one write without response can be lost
+// A buzz ends with three packets of silence, since one write without response can be lost -- and each counts when it is written, not when it is built (Chen, 2026-12-06: the Pro
+// Controller 2 over iOS buzzed now and then only). A write without response is not guaranteed and nothing is reported when it fails (Core Bluetooth's writeValue), and with
+// canSendWriteWithoutResponse false there is no room for it: such a packet is not written here, but its strongest sample is kept and the next packet that goes out plays it when
+// that one has nothing on itself (switch2_proto.h, s2_rumble_again)
 - (void)rumbleTick {
-    if (!_live || !_pad || !_vib) return;
+    if (!_live || !_pad) return;
     int pl = s2_player(_pad); if (pl < 0 || pl >= DM_PLAYERS) return;
+    if (!_vib) { g_rstat.novib++; return; }   // connected, but no vibration characteristic came with its services: counted, as nothing else would tell
     s2_haptic a[3], b[3]; int on = 0;
     const s2_dev *dev = s2_dev_of(_pad, _pid); unsigned motors = s2_rumble_motors(&_pad->st, dev);
     s2_rumble_resync(&_rcur, now_ns(), S2_RUMBLE_LAG_NS);
@@ -330,11 +338,16 @@ static s2_pad *s2_pad_for(uint16_t pid) {   // a Joy-Con joins a pad that has th
         s2_rumble_limit(&a[k]); s2_rumble_limit(&b[k]);
         on |= s2_haptic_on(&a[k]) || s2_haptic_on(&b[k]);
     }
+    if (!_peripheral.canSendWriteWithoutResponse) {   // the link's queue is full (Apple: whether a write without response can be sent): the packet is not handed over, and its slots pass all the same
+        if (_busyTicks < 20) { _busyTicks++; g_rstat.busy++; if (on) { s2_rumble_kept(a, b, &_keepA, &_keepB); _keepOn = YES; } return; }   // its strongest sample waits for the next packet that goes out
+        g_rstat.forced++;   // 300 ms without room: written anyway, as before (a controller left buzzing, or never buzzing, is worse than a write that may be dropped)
+    } else _busyTicks = 0;
+    if (on) _keepOn = NO;   // a packet with a sample on says so itself
+    else if (_keepOn && s2_rumble_again(a, b, &_keepA, &_keepB)) { _keepOn = NO; on = 1; g_rstat.again++; }
     if (on) _offLeft = 3;
-    else if (_offLeft > 0) _offLeft--;
+    else if (_offLeft > 0) _offLeft--;   // a closing packet counts when it is written, so three of them do reach the link
     else return;
     uint8_t pk[33]; size_t n = s2_rumble_packet3(pk, a, b, _vseq++);
-    if (!_peripheral.canSendWriteWithoutResponse) g_rstat.busy++;
     g_rstat.sent++;
     [_peripheral writeValue:[NSData dataWithBytes:pk length:n] forCharacteristic:_vib type:CBCharacteristicWriteWithoutResponse];
 }
@@ -368,7 +381,10 @@ static s2_pad *s2_pad_for(uint16_t pid) {   // a Joy-Con joins a pad that has th
         if (_pid == S2_PID_PRO) {
             const char *pe = getenv("DM_PRO_AS_JOY");
             int js = pe && !strcmp(pe, "left") ? 0 : pe && !strcmp(pe, "right") ? 1 : -1;
-            if (js >= 0) dm_motion_set_joy(player, js, acc, rot, ts);
+            // run20: turned about the face normal into the sideways Joy-Con's own frame (s2_joy_turn, switch2_proto.h), as the real one's feed below is: the pad lies flat with
+            // its shoulder edge forward, and the game reads the seat as a Joy-Con turned a quarter about the vertical. Sent as it was, the two tilt axes changed places
+            // (Jamboree: pressing the pad's left and right edges sped up and slowed down, tipping its near and far edges steered)
+            if (js >= 0) { float jacc[3], jrot[3]; int k = s2_joy_turn(js, g_joy_turn); s2_turn_z(acc, k, jacc); s2_turn_z(rot, k, jrot); dm_motion_set_joy(player, js, jacc, jrot, ts); }
         }
     }
     if (_pid == S2_PID_PRO || !g_joy || player < 0) return;
@@ -564,12 +580,14 @@ static void s2_rumble_timer(void) {
     g_rumble_timer = [NSTimer scheduledTimerWithTimeInterval:S2_RUMBLE_TICK_S repeats:YES block:^(NSTimer *t) {
         (void)t; uint64_t now = now_ns();
         if (g_rstat.last && now - g_rstat.last > g_rstat.maxgap) g_rstat.maxgap = now - g_rstat.last;
+        if (g_rstat.last && now - g_rstat.last > 30000000ull) g_rstat.late++;   // two ticks apart or more: the main queue was held up (a repeating timer does not fire twice to catch up)
         g_rstat.last = now; g_rstat.ticks++;
         for (S2Session *s in g_sessions.allValues) [s rumbleTick];
         if (!g_rstat.t0) g_rstat.t0 = now;
         if (now - g_rstat.t0 >= 1000000000ull) {
-            if (g_verbose && g_rstat.sent) LOG("[sw2] rumble: %llu ticks (longest gap %.1f ms), %llu packets, %llu while Bluetooth was not ready", (unsigned long long)g_rstat.ticks, g_rstat.maxgap / 1e6, (unsigned long long)g_rstat.sent, (unsigned long long)g_rstat.busy);
-            g_rstat.ticks = g_rstat.sent = g_rstat.busy = g_rstat.maxgap = 0; g_rstat.t0 = now;
+            if (g_verbose && (g_rstat.sent || g_rstat.busy || g_rstat.novib)) LOG("[sw2] rumble: %llu ticks (longest gap %.1f ms, %llu more than 30 ms apart), %llu packets, %llu while Bluetooth was not ready, %llu pulses replayed, %llu written with no room, %llu ticks with no vibration characteristic",
+                (unsigned long long)g_rstat.ticks, g_rstat.maxgap / 1e6, (unsigned long long)g_rstat.late, (unsigned long long)g_rstat.sent, (unsigned long long)g_rstat.busy, (unsigned long long)g_rstat.again, (unsigned long long)g_rstat.forced, (unsigned long long)g_rstat.novib);
+            g_rstat.ticks = g_rstat.sent = g_rstat.busy = g_rstat.late = g_rstat.again = g_rstat.forced = g_rstat.novib = g_rstat.maxgap = 0; g_rstat.t0 = now;
         }
     }];
 }
@@ -606,6 +624,7 @@ int dm_switch2_start(const dm_switch2_front *front) {
     e = getenv("DM_SW2_MOTION"); g_motion = !e || atoi(e);
     e = getenv("DM_SW2_MOTION_SIDE"); g_motion_right = !(e && (e[0] == 'L' || e[0] == 'l'));
     e = getenv("DM_SW2_MAP"); if (e && !(g_map_set = s2_map_parse(e, g_map))) LOG("[sw2] DM_SW2_MAP is not six numbers of 1..6 (signs allowed), like -1,-2,-3,4,5,6: using the built-in maps");
+    e = getenv("DM_SW2_MOTION_TURN"); g_joy_turn = s2_turn_parse(e); if (e && *e && g_joy_turn < 0) LOG("[sw2] DM_SW2_MOTION_TURN is not 0..3 (quarter turns about the face normal, for a Pro Controller 2 playing as a sideways Joy-Con): using the seat's own");
     e = getenv("DM_SW2_GYRO_DPS"); if (e && atof(e) > 0) g_gyro = (float)atof(e) * 3.14159265358979323846f / 180.f;
     for (int i = 1; i <= 8; i++) {   // the in-game menu's combos persist in UserDefaults ("launcher.DM_SW2_GLC_i"), written on every edit; override 0, so an explicit env wins
         char name[64];

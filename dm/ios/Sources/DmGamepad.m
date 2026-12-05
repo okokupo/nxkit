@@ -96,6 +96,13 @@ static int pro_as_joy_side(void) {      // -1 off, else the side it plays as (0 
     const char *e = getenv("DM_PRO_AS_JOY");   // is what made the startup-screen toggle feel dead (a toggle changed mid-game never took hold)
     return e && !strcmp(e, "left") ? 0 : e && !strcmp(e, "right") ? 1 : -1;
 }
+// run20: the rail bits a mirrored pad adds to its buttons as a sideways Joy-Con (DM_PRO_AS_JOY=left / right: side 0 / 1). A lone Joy-Con has no L or R: its two rail keys are SL and
+// SR (NpadButton 24..27), and a game's "L + R" from one is their pair — Super Mario Party Jamboree's title screen took neither from the mirror while it reported L and R on their own (run19).
+// L goes to that side's SL and R to its SR, the pairing the Switch 2 transport keeps for a real lone Joy-Con (s2_buttons_seq, switch2_proto.h). The L / R bits themselves stay, for a game
+// that reads them as a Pro controller's; both mirror call sites (read_pad, s2pad_read) pass this beside buttons 0..15
+static uint64_t pro_joy_rail(uint64_t m, int side) {
+    return ((m & DM_BTN_L) ? (side ? DM_BTN_RSL : DM_BTN_LSL) : 0) | ((m & DM_BTN_R) ? (side ? DM_BTN_RSR : DM_BTN_LSR) : 0);
+}
 void dm_gamepad_pro_joy_reset(void) {   // run19: the mirror toggle changed while the game runs — drop the sideways-Joy-Con view a pad holds (the style
     int p = atomic_exchange(&g_pro_joy_player, -1);   // events fire), the next read re-applies the new value; the phone's gyro takes the seat back
     if (p >= 0 && p < DM_PLAYERS) {
@@ -728,10 +735,11 @@ static void read_pad(GCController *c) {
         }
         if (p >= 0) {   // buttons and stick go in raw: joy_side_remap (hle_hid.c) turns the upright face keys into the sideways
             if (cp_poll()) return;   // layout's directions, the same job iOS's own live-input Joy-Con layer does. The rumble route keeps running:
+            dm_joy_mirror(p, js);   // run20: keys by their labels and its stick in the screen's frame — the Joy layer maps both as the sideways grip needs (hle_hid.c)
             if (g_merge_s2_rumble && m) merge_rumble_to_s2(0);   // the game's JoyLeft / JoyRight vibration reaches this pad
             dm_haptics_apple_controller(p, c);
             dm_joy_attach(p, 1u << js);
-            dm_joy_set(p, js, m & 0xffffull, axis(g.leftThumbstick.xAxis.value), axis(g.leftThumbstick.yAxis.value));
+            dm_joy_set(p, js, (m & 0xffffull) | pro_joy_rail(m, js), axis(g.leftThumbstick.xAxis.value), axis(g.leftThumbstick.yAxis.value));   // run20: L / R also on this side's SL / SR
             atomic_store(&g_joy_seat_side[p], js);
             atomic_store(&g_pro_joy_player, p);
         }
@@ -1019,11 +1027,12 @@ static void s2pad_read(s2_pad *d) {
     if (m) merge_rumble_to_s2(1);
     int js = pro_as_joy_side();
     if (js >= 0 && !g_merge && d->st.pro.have && !(d->st.left.have || d->st.right.have)) {   // run18: a lone Pro Controller 2 also plays as one sideways Joy-Con (the game's JoyLeft / JoyRight view),
+        dm_joy_mirror(p, js);   // run20: keys by their labels and its stick in the screen's frame — the Joy layer maps both as the sideways grip needs (hle_hid.c)
         // the same job the GameController path's read_pad does; here the pad arrives over our own Switch 2 transport, so the mirror rides this report instead.
         // The pad goes in raw: joy_side_remap (hle_hid.c) turns the upright face keys into the sideways layout's directions. The rumble sink stays (attach set it):
         // the game's JoyLeft / JoyRight vibration handles resolve to this player and reach the pad over Bluetooth.
         dm_joy_attach(p, 1u << js);
-        dm_joy_set(p, js, m & 0xffffull, st[0], st[1]);
+        dm_joy_set(p, js, (m & 0xffffull) | pro_joy_rail(m, js), st[0], st[1]);   // run20: L / R also on this side's SL / SR
         atomic_store(&g_joy_seat_side[p], js);
         atomic_store(&g_pro_joy_player, p);
         const char *me = getenv("DM_SW2_MOTION");   // the seat's sensor rides the pad's own gyro (pad_switch2_apple.m's report) only while that is on;

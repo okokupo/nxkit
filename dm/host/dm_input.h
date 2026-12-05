@@ -43,6 +43,11 @@ void dm_motion_clear_hid(int player);
 void dm_joy_attach(int pad, uint32_t sides);   // sides | DM_JOY_2: they are Joy-Con 2s (the Switch 2 styles, the mouse sensor)
 #define DM_JOY_2 4u
 void dm_joy_set(int pad, int side, uint64_t buttons, int32_t sx, int32_t sy);   // side 0 left, 1 right
+// run20: that side of the pad's "Joy-Con" is a full-key pad playing a sideways Joy-Con (DmGamepad.m's DM_PRO_AS_JOY mirror). Its face keys arrive by their labels and its stick
+// in the screen's frame, where a real Joy-Con's are its own, so the Joy layer maps both as the horizontal grip needs while it is marked (hle_hid.c: joy_side_remap, fill_joy);
+// a real Joy-Con's report is never touched. Marked again on every report, before its dm_joy_attach and dm_joy_set of it; a pad that stops holding that side (dm_joy_attach)
+// holds no mirror
+void dm_joy_mirror(int pad, int side);   // side 0: the pad plays the left Joy-Con, 1: the right one
 void dm_motion_set_joy(int pad, int side, const float acc[3], const float rot[3], uint64_t sample_ns);   // like dm_motion_set_hid, for one Joy-Con's sensor
 void dm_motion_clear_joy(int pad, int side);
 // A Joy-Con's mouse sensor (the Joy-Con 2's, on its rail side): the movement since the last report, in sensor counts (x right, y toward the player), and its state (DM_JOYMOUSE_*).

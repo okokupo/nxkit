@@ -2,6 +2,7 @@
 // (front_ios.m dm_setting_live), grouped as on the settings screen but without its headings, one row each, so the menu stays short over the game (its text size is fixed: front_ios.m
 // startGame). A pick is saved as Play saves it (LauncherModel.choose), so the settings screen shows it at the next start; a setting an env file fixes is shown, not changed. Settings
 // that need the next start (language, pipelines, the frame rate and so on), and the sliders, stay on the settings screen, which the menu's title points to.
+import SwiftUI
 import UIKit
 
 var gameMenuModel: LauncherModel?   // the settings screen's model (Launcher.swift); nil in an app without one: the menu has the layout only
@@ -23,23 +24,29 @@ private func gameMenuItems() -> [UIMenuElement] {
     var placed = false
     if let m = gameMenuModel {
         for section in m.sections {
-            var rows: [UIMenuElement] = section == "Controls" ? [layout] : []
-            if section == "Controls" { placed = true }
-            var comboPlaced = false
+            let controls = isControls(m, section)
+            // run20: the Controls block takes 按键布局 back as its first row (the block is found by isControls, by what it holds), and the two combo rows stand right after it: r19 put its
+            // combos row in before the paddle rows, at the end of a block that is long on iOS 26 — whether the system cuts a long inline block short is unverified, the top is the sure place
+            var rows: [UIMenuElement] = []
+            if controls && !placed { rows = [layout]; rows += comboEntryRows(m) }
+            if controls { placed = true }
             for s in m.rowsInGame(in: section) where (s.kind == "choice" || s.kind == "toggle" || s.kind == "value") && dm_setting_live(s.env, nil) {
-                // run19: 组合键 as one row ("组合键 ›") inside the Controls block, right before the paddle rows. r18 had it as a sibling inline block after them and it never
-                // showed on device (Chen's r18 screenshot: 左背键 1 / 右背键 1 yes, 添加左组合键 no); a titled row is the shape 按键布局 and the paddle rows already show in, and
-                // it sits above the paddle rows instead of at the menu's foot (where it may simply have been below the fold)
-                if section == "Controls" && !comboPlaced && (s.env.hasPrefix("DM_SW2_GL_") || s.env.hasPrefix("DM_SW2_GR_")) { rows.append(comboMenuRow()); comboPlaced = true }
                 rows.append(gameMenuRow(m, s))   // the paddle rows stay in the flat list: as a 背键 submenu they were three levels deep (a choice row is itself a submenu), one past what the system menu keeps (Bug 4); run13's flat rows are the shape that showed
             }
-            if section == "Controls" && !comboPlaced { rows.append(comboMenuRow()) }   // no paddle rows on offer: the combos still get their row. Before the block is built: the menu takes a copy of
-            if !rows.isEmpty { items.append(UIMenu(options: .displayInline, children: rows)) }   // the array, so a row appended after this line is in no menu (run19 gate caught the old order doing exactly that)
+            if !rows.isEmpty { items.append(UIMenu(options: .displayInline, children: rows)) }   // the block is built here: the menu takes a copy of the array, so a row appended after this line is in no menu (run19 gate caught the old order doing exactly that)
         }
     }
     if !placed { items.insert(UIMenu(options: .displayInline, children: [layout]), at: 0) }
     NSLog("[gameMenu] blocks %d", items.count)
     return items
+}
+
+// run20: which block is the settings screen's Controls block — by what it holds, not only by its title. The old test was the title literal "Controls" alone, and the kit's merge translates
+// the section names on the way into the app (launcher.json carries 「控制」: nxkit.py translate_launcher_json), so it matched nothing in a translated kit: 按键布局 fell back to a block of its
+// own and no combo row was ever appended (blocks 3 in the r18 and r19 on-device logs). Controls: either spelling of the title, or a row of a pad setting (the blocks hold DM_PAD_* / DM_SW2_*)
+private func isControls(_ m: LauncherModel, _ section: String) -> Bool {
+    if section == "Controls" || section == "控制" { return true }
+    return m.rowsInGame(in: section).contains { $0.env.hasPrefix("DM_PAD_") || $0.env.hasPrefix("DM_SW2_") }
 }
 
 private func gameMenuRow(_ m: LauncherModel, _ s: Setting) -> UIMenuElement {
@@ -75,32 +82,66 @@ private func paddleChoices(_ fallback: [[String]]) -> [[String]] {
     return all.map { [$0, $1] }
 }
 
-// 组合键 as a sibling top-level block: one action per existing combo, plus add actions; editing opens an alert instead of nested menus
-// 组合键 as one titled row opening its own list (one action per existing combo, plus the add actions; editing opens an alert instead of nested menus).
-// run19: this was a sibling displayInline block in r18 and never showed on device (see gameMenuItems); the row's depth is 按键布局's, which shows
-private func comboMenuRow() -> UIMenuElement {
-    var children: [UIMenuElement] = []
-    for (prefix, side) in [("DM_SW2_GLC", "左"), ("DM_SW2_GRC", "右")] {
-        for i in 1...8 where comboValue("\(prefix)_\(i)") != nil {
-            let env = "\(prefix)_\(i)"
-            children.append(UIAction(title: "\(side)组合\(i): " + (comboValue(env) ?? "").replacingOccurrences(of: ",", with: "→")) { _ in comboEditor(env, i, side) })
-        }
-        children.append(UIAction(title: "添加\(side)组合键") { _ in comboAdd(prefix) })   // appends "A" to the first free slot; edit it from its row on the next open
-    }
-    return UIMenu(title: "组合键", children: children)
+// ---- 组合键 (run20): one back paddle's sequence of keys ----
+// A paddle's keys fire as one sequence (s2_paddle_keys, switch2_proto.h): the fixed slot DM_SW2_GL_1 (DM_SW2_GR_1), then the combos DM_SW2_GLC_1..8 (DM_SW2_GRC_1..8), each "A,B,X"
+// in order. The gear menu offers it as two flat rows at the top of the Controls block, 左背键组合键设置 / 右背键组合键设置, and each opens the multi-select panel (ComboPickerView): a
+// tap on a key not in the sequence adds it at the end, a tap on a chosen key takes it out and the places after it move up. r19's titled row "组合键 ›" and its text-field editor are
+// gone: the row never reached a menu (isControls), and a submenu under a choice row is one level deeper than the system menu keeps on device (Bug 4). comboWrite writes what comboRead reads
+private func comboEntryRows(_ m: LauncherModel) -> [UIMenuElement] {
+    return [UIAction(title: "左背键组合键设置") { _ in presentComboPicker(m, false) },
+            UIAction(title: "右背键组合键设置") { _ in presentComboPicker(m, true) }]
 }
 
-// A combo edits through a UIAlertController text field ("A,B,X", fired left to right) instead of nested menus: the system menu drops subtrees deeper than two levels on device (Bug 4, run16). Unknown names are dropped; clearing the field deletes the combo
-private func comboEditor(_ env: String, _ i: Int, _ side: String) {
-    let ac = UIAlertController(title: "\(side)组合\(i)", message: "逗号分隔按键名，按顺序触发：A B X Y L R ZL ZR PLUS MINUS LS RS LEFT UP RIGHT DOWN。清空并确定即删除组合。", preferredStyle: .alert)
-    ac.addTextField { f in f.text = comboValue(env); f.autocorrectionType = .no; f.autocapitalizationType = .allCharacters }
-    ac.addAction(UIAlertAction(title: "OK", style: .default) { _ in
-        let names = Set(comboKeyChoices().map { $0.0 })
-        let keys = (ac.textFields?.first?.text ?? "").uppercased().split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { names.contains($0) }
-        comboSet(env, keys)
-    })
-    ac.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-    presentAlert(ac)
+private func comboSlot(_ right: Bool) -> String {   // the settings screen's own 背键 1 row: the sequence's first key
+    return right ? "DM_SW2_GR_1" : "DM_SW2_GL_1"
+}
+private func comboPrefix(_ right: Bool) -> String {   // the side's combos, _1..8; the two sides differ in the letter (switch2_proto.h s2_paddle_keys)
+    return right ? "DM_SW2_GRC" : "DM_SW2_GLC"
+}
+
+// Keys a combo can hold: the names s2_paddle_key (switch2_proto.h) reads, 16 of them. The wording is the settings' own (settings.tsv, as paddleChoices): English labels here made the menu turn
+// English whenever a pad connected (run18)
+private struct ComboKey: Identifiable { let name: String, label: String; var id: String { name } }
+private let comboAllKeys: [ComboKey] = [ComboKey(name: "A", label: "A"), ComboKey(name: "B", label: "B"), ComboKey(name: "X", label: "X"), ComboKey(name: "Y", label: "Y"), ComboKey(name: "L", label: "L"), ComboKey(name: "R", label: "R"),
+                                        ComboKey(name: "ZL", label: "ZL"), ComboKey(name: "ZR", label: "ZR"), ComboKey(name: "PLUS", label: "+键"), ComboKey(name: "MINUS", label: "-键"), ComboKey(name: "LS", label: "左摇杆(按)"), ComboKey(name: "RS", label: "右摇杆(按)"),
+                                        ComboKey(name: "LEFT", label: "十字键左"), ComboKey(name: "UP", label: "十字键上"), ComboKey(name: "RIGHT", label: "十字键右"), ComboKey(name: "DOWN", label: "十字键下")]
+
+// What the connected pads can press (dm_switch2_pads_caps); no pad connected: the full set. The d-pad group is for pads that have one, as the paddle rows do
+private func comboKeyChoices() -> [ComboKey] {
+    let caps = dm_switch2_pads_caps()
+    if caps == 0 || caps & 0x4 != 0 { return comboAllKeys }   // S2_CAP_DPAD
+    return Array(comboAllKeys.prefix(12))
+}
+
+// The side's sequence as the engine plays it: the slot's key (while the settings screen can change that slot: it has a row, and no env file fixes it), then each combo's keys in order,
+// read as s2_paddle_keys does (split on commas, a name it does not know is skipped). A key is in it once — twice over is the same press to the engine — and 16 is the engine's cap
+// (s2_paddle_seq.key[16])
+private func comboRead(_ m: LauncherModel, _ right: Bool) -> [String] {
+    var order: [String] = []
+    let names = comboAllKeys.map { $0.name }
+    func take(_ v: String?) {
+        let parts: [String] = (v ?? "").split(separator: ",").map { String($0) }
+        for t in parts where names.contains(t) && !order.contains(t) && order.count < 16 { order.append(t) }
+    }
+    let slot = comboSlot(right)
+    if m.settings.contains(where: { $0.env == slot }) && !m.fixed.contains(slot) { take(m.values[slot]) }
+    let prefix = comboPrefix(right)
+    for i in 1...8 { take(comboValue("\(prefix)_\(i)")) }
+    return order
+}
+
+// Written back whole on every tap: the first key is the slot's (the settings screen's 背键 1 row — LauncherModel.choose saves it as Play does and applies it live), the keys after it are
+// the one combo DM_SW2_GLC_1 (GRC_1) in firing order, and the other seven combos are cleared so nothing joins in after them. A slot that cannot be written here (no row for it in this
+// game's settings, or an env file fixes it) is left alone: the whole sequence goes in the combo
+private func comboWrite(_ m: LauncherModel, _ right: Bool, _ keys: [String]) {
+    let slot = comboSlot(right), prefix = comboPrefix(right)
+    var rest = keys
+    if let s = m.settings.first(where: { $0.env == slot }), !m.fixed.contains(slot), s.accepts(keys.first ?? "-") {
+        m.choose(s, keys.first ?? "-")
+        rest = Array(keys.dropFirst())
+    }
+    comboSet(prefix + "_1", rest)
+    for i in 2...8 { comboSet("\(prefix)_\(i)", []) }
 }
 
 private func comboValue(_ env: String) -> String? {   // written on every combo edit, mirrored into the process env by dm_switch2_paddle_live, and re-read by the engine (s2_paddle_keys) at every report
@@ -114,31 +155,65 @@ private func comboSet(_ env: String, _ keys: [String]) {
     dm_switch2_paddle_live(env, v.isEmpty ? "-" : v)
 }
 
-private func comboAdd(_ prefix: String) {
-    for i in 1...8 where comboValue("\(prefix)_\(i)") == nil {
-        comboSet("\(prefix)_\(i)", ["A"])
-        return
+// The panel goes up the way the alerts do (presentVC), over the game; its content is SwiftUI, hosted as the launcher is (DmHostingController keeps the game's orientation policy).
+// overFullScreen: the game's view stays in place under the panel — a page sheet would scale it back, a full-screen presentation would take it out of the hierarchy
+private func presentComboPicker(_ m: LauncherModel, _ right: Bool) {
+    let vc = DmHostingController(rootView: NavigationStack { ComboPickerView(m, right: right) })
+    vc.modalPresentationStyle = .overFullScreen
+    presentVC(vc)
+}
+
+// The multi-select panel: one row per key the pads can press; the badge on its right is the key's place in the sequence, with the key as the engine names it ("2 B"). A tap on a key
+// not in the sequence adds it at the end, a tap on a chosen key takes it out and the places after it move up; every tap is written at once (comboWrite), so the panel needs only 完成.
+// 16 keys is the cap: a key is in the sequence once, so the cap is the whole list; a tap past it is refused all the same, and the footer says so. The engine plays the list as the
+// sequencer does (s2_paddle_seq_step): held, each next key goes down a beat later and stays down; released, they come up in reverse
+private struct ComboPickerView: View {
+    let m: LauncherModel
+    let right: Bool
+    @State private var order: [String]
+    @State private var full = false   // the last tap was refused: the sequence holds 16 keys
+    @Environment(\.dismiss) private var dismiss
+
+    init(_ m: LauncherModel, right: Bool) {
+        self.m = m; self.right = right
+        _order = State(initialValue: comboRead(m, right))
+    }
+
+    var body: some View {
+        List {
+            Section(footer: Text(full ? "已满 16 键：先点一个已选的键把它移出，再添加" : "按下背键后按 1→2→3 依次压下并保持，松开时反序抬起")) {
+                ForEach(comboKeyChoices()) { k in
+                    Button { tap(k.name) } label: {
+                        HStack {
+                            Text(k.label).fontWeight(order.contains(k.name) ? .bold : .regular)
+                            Spacer()
+                            if let i = order.firstIndex(of: k.name) { Text("\(i + 1) \(k.name)").foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(right ? "右背键组合键设置" : "左背键组合键设置").navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } } }
+    }
+
+    private func tap(_ key: String) {
+        if let i = order.firstIndex(of: key) { order.remove(at: i); full = false }
+        else if order.count < 16 { order.append(key); full = false }
+        else { full = true; return }
+        comboWrite(m, right, order)
     }
 }
 
-// Shared alert presentation (the gear menu can sit over an already-presented sheet)
-private func presentAlert(_ ac: UIAlertController) {
-    var vc: UIViewController?
+// Shared presentation (the gear menu can sit over an already-presented sheet): the alerts, and the combo panel
+private func presentVC(_ vc: UIViewController) {
+    var top: UIViewController?
     for scene in UIApplication.shared.connectedScenes where scene is UIWindowScene {
-        for window in (scene as! UIWindowScene).windows where window.isKeyWindow { vc = window.rootViewController }
+        for window in (scene as! UIWindowScene).windows where window.isKeyWindow { top = window.rootViewController }
     }
-    while let p = vc?.presentedViewController { vc = p }   // walk to the topmost presented controller
-    guard let vc = vc else { return }
-    vc.present(ac, animated: true)
-}
-
-// Keys a combo can hold: what the connected pads can press (dm_switch2_pads_caps); no pad connected: assume the full set. "-" is pointless inside a combo, so it is not offered
-private func comboKeyChoices() -> [(String, String)] {
-    let caps = dm_switch2_pads_caps()
-    var all: [(String, String)] = [("A", "A"), ("B", "B"), ("X", "X"), ("Y", "Y"), ("L", "L"), ("R", "R"),
-                                   ("ZL", "ZL"), ("ZR", "ZR"), ("PLUS", "Plus"), ("MINUS", "Minus"), ("LS", "Left stick"), ("RS", "Right stick")]
-    if caps == 0 || caps & 0x4 != 0 { all += [("LEFT", "D-pad left"), ("UP", "D-pad up"), ("RIGHT", "D-pad right"), ("DOWN", "D-pad down")] }   // S2_CAP_DPAD
-    return all
+    while let p = top?.presentedViewController { top = p }   // walk to the topmost presented controller
+    guard let top = top else { return }
+    top.present(vc, animated: true)
 }
 
 // v20: a numeric setting's keypad dialog (DM_CHEAT_RES_VALUE). Non-blocking, straight on the main thread - unlike front_text_input,
@@ -153,5 +228,5 @@ private func askValue(_ m: LauncherModel, _ s: Setting) {
         _ = dm_setting_live(s.env, t)
     })
     ac.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-    presentAlert(ac)
+    presentVC(ac)
 }

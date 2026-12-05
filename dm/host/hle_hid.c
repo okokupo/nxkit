@@ -309,6 +309,7 @@ typedef struct { int pad, kind; } npad_ref;
 static _Atomic uint32_t g_joy_sides[DM_PLAYERS];
 static _Atomic uint32_t g_joy_two[DM_PLAYERS];   // the pad's Joy-Cons are Joy-Con 2s (DM_JOY_2)
 static _Atomic uint64_t g_joy_btn[DM_PLAYERS][2], g_joy_latch[DM_PLAYERS][2], g_joy_axes[DM_PLAYERS][2];
+static _Atomic uint32_t g_joy_mirror[DM_PLAYERS];   // run20: bit 0 / 1: that side of the pad is a full-key pad playing a sideways Joy-Con (dm_joy_mirror), not a Joy-Con of its own
 static _Atomic uint32_t g_single_mask;               // bit id: the game asked for single assignment on npad No(id + 1)
 static _Atomic uint32_t g_single_keep[DM_PLAYERS];   // 1: the left Joy-Con stays on that npad, 2: the right one, 0: either (the left)
 static uint32_t g_styles_supported = 0xffffffffu;
@@ -375,6 +376,7 @@ void dm_joy_attach(int p, uint32_t sides) {
     if (p < 0 || p >= DM_PLAYERS) return;
     atomic_store(&g_joy_two[p], (sides & DM_JOY_2) && (sides & 3) ? 1u : 0u);
     sides &= 3;
+    if (!(sides & atomic_load(&g_joy_mirror[p]))) atomic_store(&g_joy_mirror[p], 0);   // run20: a pad that stops holding the marked side (dm_joy_mirror) holds no mirror: the mark never outlives its seat
     if (atomic_exchange(&g_joy_sides[p], sides) == sides) return;
     if (!sides) for (int s = 0; s < 2; s++) { atomic_store(&g_joy_btn[p][s], 0); atomic_store(&g_joy_axes[p][s], 0); }
     for (uint32_t i = 0; i < DM_PLAYERS; i++) style_changed(i);
@@ -383,6 +385,12 @@ void dm_joy_set(int p, int side, uint64_t buttons, int32_t sx, int32_t sy) {
     if (p < 0 || p >= DM_PLAYERS || (side != 0 && side != 1)) return;
     uint64_t old = atomic_exchange(&g_joy_btn[p][side], buttons); atomic_fetch_or(&g_joy_latch[p][side], buttons & ~old);
     atomic_store(&g_joy_axes[p][side], pack(sx, sy, 0, 0));
+}
+// run20: the pad's "Joy-Con" on that side is a full-key pad playing a sideways Joy-Con (dm_input.h): the Joy layer then reads its keys and stick as the mirror's
+// (joy_side_remap, fill_joy). The front end marks again on every report, before dm_joy_attach and dm_joy_set of it
+void dm_joy_mirror(int p, int side) {
+    if (p < 0 || p >= DM_PLAYERS || (side != 0 && side != 1)) return;
+    atomic_store(&g_joy_mirror[p], 1u << side);
 }
 static void note_merged(void) {   // logs the players whose npad the game does not support, when that changes
     static _Atomic uint32_t last; uint32_t m = unsupported_players(), one = (uint32_t)one_player();
@@ -524,23 +532,37 @@ static uint64_t stick_dirs(const int32_t a[4]) {
 // matches), so a game reading this side's layout gets garbage. The left half's keys are read as directions, the right half's
 // rotate one step. DUAL stays raw: each half of a pair reports its own physical keys (run16). Face bit numbers follow DmGamepad.m's
 // B_* enum: A=0 B=1 X=2 Y=3; directions are 12..15
-static uint64_t joy_side_remap(uint64_t b, npad_ref r) {
+// run20, the mirror (dm_joy_mirror): the seat is a full-key pad playing a sideways Joy-Con — a Pro Controller 2 under DM_PRO_AS_JOY (DmGamepad.m) — whose four keys
+// come in by their labels, laid out as a pad's are (A right, B bottom, X top, Y left: a horizontal Joy-Con's places too), and are to be read as those very keys. A game
+// reads a lone left Joy-Con's four keys by the horizontal grip's places: DOWN is A, LEFT is B, UP is Y, RIGHT is X. So there the mirror's keys go DOWN, LEFT, RIGHT, UP
+// (with the Joy-Con's table they came out as Y, X, B and A: Super Mario Party Jamboree on this host, 2026-12-06, Y showed as A and X as B). On the right the one-step
+// table above lands them already (the same test: A, B, X and Y as pressed)
+static int joy_mirror(npad_ref r) {   // run20: the seat is the mirror on the side its kind is (dm_joy_mirror's mark on r.pad: bit 0 a left seat, bit 1 a right one)
+    return r.pad >= 0 && r.pad < DM_PLAYERS && ((atomic_load(&g_joy_mirror[r.pad]) >> (r.kind == KIND_RIGHT)) & 1);
+}
+static uint64_t joy_side_remap(uint64_t b, npad_ref r, int mirror) {
     if (r.kind != KIND_LEFT && r.kind != KIND_RIGHT) return b;
     const uint64_t f = b & 0xfull;
     b &= ~0xfull;
     static const int map[2][4] = {{13, 14, 12, 15}, {2, 0, 3, 1}};   // from A,B,X,Y: LEFT → UP,RIGHT,LEFT,DOWN; RIGHT → X,A,Y,B
-    const int *m = map[r.kind == KIND_LEFT ? 0 : 1];
+    static const int mirror_left[4] = {15, 12, 14, 13};   // run20: the mirror's on the left, from its keys' labels A,B,X,Y: → DOWN,LEFT,RIGHT,UP
+    const int *m = r.kind == KIND_LEFT ? (mirror ? mirror_left : map[0]) : map[1];
     for (int i = 0; i < 4; i++) if (f & (1ull << i)) b |= 1ull << m[i];
     return b;
 }
 static void fill_joy(NpadState *s, npad_ref r) {
     uint64_t b = 0; int32_t a[4] = {0}; int left = r.kind != KIND_RIGHT, right = r.kind != KIND_LEFT;
+    int mirror = r.kind != KIND_DUAL && joy_mirror(r);   // run20: a full-key pad playing this seat's Joy-Con, on the seat's one side
     for (int side = 0; side < 2; side++) if (side == 0 ? left : right) {
         b |= atomic_load(&g_joy_btn[r.pad][side]) | atomic_exchange(&g_joy_latch[r.pad][side], 0);
         uint64_t v = atomic_load(&g_joy_axes[r.pad][side]); a[2 * side] = ax(v, 0); a[2 * side + 1] = ax(v, 1);
+        // run20, the mirror's stick: a game turns a lone Joy-Con's stick with the grip's quarter turn — a left one's counter-clockwise, where a report of up reads as the
+        // screen's left and of right as up; a right one's clockwise, where left reads as up and down as left (Jamboree on this host, 2026-12-06). The mirror's stick
+        // arrives in the screen's frame, so it goes in turned the other way: LEFT (x, y) → (y, -x), RIGHT → (-y, x). The direction keys are read off the turned values
+        if (mirror && side == (r.kind == KIND_RIGHT)) { int32_t x = a[2 * side], y = a[2 * side + 1]; a[2 * side] = side ? -y : y; a[2 * side + 1] = side ? x : -x; }
     }
     s->lx = a[0]; s->ly = a[1]; s->rx = a[2]; s->ry = a[3];
-    s->buttons = (joy_side_remap(b, r) & 0x0f00ffffull) | stick_dirs(a);
+    s->buttons = (joy_side_remap(b, r, mirror) & 0x0f00ffffull) | stick_dirs(a);
     s->attributes = ATTR_CONNECTED | (left ? ATTR_LEFT_CONN : 0) | (right ? ATTR_RIGHT_CONN : 0);
 }
 static void fill(NpadState *s, uint32_t id, uint32_t style) {

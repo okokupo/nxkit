@@ -474,6 +474,28 @@ static inline void s2_rumble_resync(s2_rumble_cursor *c, uint64_t now, uint64_t 
     uint64_t want = now > lag + 3 * S2_RUMBLE_SLOT_NS ? now - lag - 3 * S2_RUMBLE_SLOT_NS : 0;   // where the first of three slots starts
     if (c->end + 3 * S2_RUMBLE_SLOT_NS < want || c->end > want + 3 * S2_RUMBLE_SLOT_NS) c->end = want;
 }
+// A packet that was not written because the link had no room for it (pad_switch2_apple.m rumbleTick: canSendWriteWithoutResponse false) is lost: a write without response is not
+// guaranteed, and nothing is reported when it fails (Core Bluetooth's writeValue documentation). The lost packet's strongest sample is kept (s2_rumble_kept), and the next packet
+// that does go out plays it in its first slot if that packet has no sample on itself (s2_rumble_again): a short pulse set while the link was busy is felt one packet late, not never.
+// A packet with a sample on needs no help, and clears what was kept.
+static inline int s2_rumble_on3(const s2_haptic a[3], const s2_haptic b[3]) {
+    for (int i = 0; i < 3; i++) if (s2_haptic_on(&a[i]) || s2_haptic_on(&b[i])) return 1;
+    return 0;
+}
+// Each block's on sample with the most to it (both bands); a block with none keeps its first slot
+static inline void s2_rumble_kept(const s2_haptic a[3], const s2_haptic b[3], s2_haptic *ka, s2_haptic *kb) {
+    *ka = a[0]; *kb = b[0]; unsigned bestA = 0, bestB = 0;
+    for (int i = 0; i < 3; i++) {
+        unsigned pa = a[i].lf_amp + a[i].hf_amp, pb = b[i].lf_amp + b[i].hf_amp;
+        if (pa > bestA) { bestA = pa; *ka = a[i]; }
+        if (pb > bestB) { bestB = pb; *kb = b[i]; }
+    }
+}
+// Into the first slot of a packet with nothing on: 1 when it did
+static inline int s2_rumble_again(s2_haptic a[3], s2_haptic b[3], const s2_haptic *ka, const s2_haptic *kb) {
+    if (s2_rumble_on3(a, b) || !(s2_haptic_on(ka) || s2_haptic_on(kb))) return 0;
+    a[0] = *ka; b[0] = *kb; return 1;
+}
 
 // A Joy-Con on its own (a Joy-Con style npad, dm_joy_set): its own buttons as NpadButtons, rail buttons included (DM_BTN_LSL..RSR), and its own stick, -32767..32767
 static inline uint64_t s2_joy_buttons(uint32_t b, int right) {
@@ -539,6 +561,31 @@ static inline const int8_t *s2_pad_map(const s2_pad_state *p, const s2_dev *dev)
     if (p->pro.have) return s2_map_pro;
     if (p->left.have && p->right.have) return s2_map_pair;
     return dev == &p->left ? s2_map_left_alone : s2_map_right_alone;
+}
+// A Pro Controller 2 playing as a sideways Joy-Con (DM_PRO_AS_JOY, pad_switch2_apple.m) gives its seat this same sample turned about the face normal, into the frame a real
+// Joy-Con's own feed on that seat is in (the pair's map above: the controller's own axes), which the game reads as a Joy-Con held sideways. Flat with its shoulder edge forward,
+// the Pro 2's x is the player's right and its y forward; the sideways Joy-Con is that upright pose turned a quarter about the vertical, so in the player's hand its x is forward
+// and its y the player's left (the right one, its top to the left), or its x is back and its y the player's right (the left one, its top to the right). So the right seat takes
+// (y, -x, z) of the Pro 2's sample and the left seat (-y, x, z); z either way. k counts quarter turns, right-handed about z: 0 none (the Pro 2's own frame, what run18 sent),
+// 1 (-y, x, z), 2 (-x, -y, z), 3 (y, -x, z). On the Pro 2's own counts the turned sample is the other side's alone map (the left seat's s2_map_right_alone, the right seat's
+// s2_map_left_alone)
+static inline void s2_turn_z(const float in[3], int k, float out[3]) {
+    float x = in[0], y = in[1];
+    switch (k & 3) {
+        case 1: out[0] = -y; out[1] = x; break;
+        case 2: out[0] = -x; out[1] = -y; break;
+        case 3: out[0] = y; out[1] = -x; break;
+        default: out[0] = x; out[1] = y;
+    }
+    out[2] = in[2];
+}
+// The quarter turns seat (0 left, 1 right) takes: turn, where DM_SW2_MOTION_TURN is 0..3; else the seat's own, 3 for the right seat and 1 for the left
+static inline int s2_joy_turn(int seat, int turn) { return turn >= 0 && turn <= 3 ? turn : seat == 1 ? 3 : 1; }
+// DM_SW2_MOTION_TURN: 0..3 quarter turns; -1 when unset or not one of them
+static inline int s2_turn_parse(const char *s) {
+    if (!s || !*s) return -1;
+    char *e; long v = strtol(s, &e, 10);
+    return !*e && v >= 0 && v <= 3 ? (int)v : -1;
 }
 // Gyro rest offset: a Joy-Con 2 at rest reads about 1.3 degrees per second off. About a second of samples in which the gyro and accelerometer hardly vary is a controller lying or held
 // still; its mean is the offset (blended with the one before). An offset past 4 degrees per second is not taken: that is a slow turn, not rest.

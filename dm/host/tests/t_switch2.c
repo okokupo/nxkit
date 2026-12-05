@@ -156,6 +156,28 @@ int main(void) {
     pad.left.have = 1; CHECK(s2_pad_map(&pad, &pad.right) == s2_map_pair && s2_pad_map(&pad, &pad.left) == s2_map_pair);
     pad.right.have = 0; CHECK(s2_pad_map(&pad, &pad.left) == s2_map_left_alone);
     pad.pro.have = 1; CHECK(s2_pad_map(&pad, &pad.pro) == s2_map_pro);
+    // A Pro Controller 2 playing as a sideways Joy-Con (DM_PRO_AS_JOY, pad_switch2_apple.m) gives its seat its sample (the map above: the pad flat, the shoulder edge forward)
+    // turned about the face normal into the frame a real Joy-Con's own feed on that seat is in. Left edge down: gravity toward -x and a turn about -y.
+    // Far edge down: gravity toward +y and a turn about -x (the recorded movements above)
+    float pa[3] = {-0.2f, 0.f, -0.98f}, pr[3] = {0.f, -0.3f, 0.f}, fa[3] = {0.f, 0.2f, -0.98f}, fr[3] = {-0.3f, 0.f, 0.f}, ta[3], tr[3], ua[3], ur[3];
+    s2_turn_z(pa, 0, ta); CHECK(ta[0] == -0.2f && ta[1] == 0.f && ta[2] == -0.98f);   // 0: the pad's own frame
+    s2_turn_z(pa, 2, ua); CHECK(ua[0] == 0.2f && ua[1] == 0.f && ua[2] == -0.98f && s2_joy_turn(0, 4) == 1);   // 2: (-x, -y, z); a turn past 3 is none given: the seat's own
+    s2_turn_z(pa, 3, ta); s2_turn_z(pr, 3, tr); s2_turn_z(fa, 3, ua); s2_turn_z(fr, 3, ur);   // the right seat: (y, -x, z), its x forward and its y the player's left
+    CHECK(ta[0] == 0.f && fabsf(ta[1] - 0.2f) < 1e-7f && ta[2] == -0.98f && tr[0] == -0.3f && tr[1] == 0.f && tr[2] == 0.f);   // left edge down: gravity along its y, a turn about its x
+    CHECK(ua[0] == 0.2f && ua[1] == 0.f && ua[2] == -0.98f && ur[0] == 0.f && ur[1] == 0.3f && ur[2] == 0.f);                 // far edge down: gravity along its x, a turn about its y
+    s2_turn_z(pa, 1, ta); s2_turn_z(pr, 1, tr); s2_turn_z(fa, 1, ua); s2_turn_z(fr, 1, ur);   // the left seat: (-y, x, z), its x back and its y the player's right
+    CHECK(ta[0] == 0.f && fabsf(ta[1] + 0.2f) < 1e-7f && ta[2] == -0.98f && tr[0] == 0.3f && tr[1] == 0.f && tr[2] == 0.f);   // left edge down: gravity against its y, a turn about its x
+    CHECK(ua[0] == -0.2f && ua[1] == 0.f && ua[2] == -0.98f && ur[0] == 0.f && ur[1] == -0.3f && ur[2] == 0.f);               // far edge down: gravity against its x, a turn about its y
+    int16_t praw[6] = {100, 200, 4096, 10, 20, 30}; float pacc[3], prot[3];   // the Pro 2's own counts, flat and upright
+    s2_motion(praw, s2_map_pro, NULL, S2_GYRO_RAD, pacc, prot);
+    for (int seat = 0; seat < 2; seat++) {   // the seat's own turn is the other side's alone map on the same counts: that Joy-Con in its sideways pose reads as this seat should
+        s2_turn_z(pacc, s2_joy_turn(seat, -1), ta); s2_turn_z(prot, s2_joy_turn(seat, -1), tr);
+        s2_motion(praw, seat ? s2_map_left_alone : s2_map_right_alone, NULL, S2_GYRO_RAD, ua, ur);
+        for (int i = 0; i < 3; i++) CHECK(fabsf(ta[i] - ua[i]) < 1e-7f && fabsf(tr[i] - ur[i]) < 1e-7f);
+    }
+    CHECK(s2_joy_turn(1, -1) == 3 && s2_joy_turn(0, -1) == 1 && s2_joy_turn(1, 0) == 0 && s2_joy_turn(0, 2) == 2);
+    CHECK(s2_turn_parse(NULL) == -1 && s2_turn_parse("") == -1 && s2_turn_parse("4") == -1 && s2_turn_parse("-1") == -1 && s2_turn_parse("2x") == -1 && s2_turn_parse("x") == -1);
+    CHECK(s2_turn_parse("0") == 0 && s2_turn_parse("1") == 1 && s2_turn_parse("3") == 3);
     // Rest offset: a second of nearly constant samples is learned, motion resets, a large offset is not rest
     s2_rest rs; memset(&rs, 0, sizeof rs); int16_t q[6] = {0, 0, 4096, 18, -20, -4};
     for (int i = 0; i < S2_REST_N - 1; i++) { q[3] = 18 + (i & 1); s2_rest_update(&rs, q); }
@@ -219,6 +241,20 @@ int main(void) {
         CHECK(c.next == lg.n);
         s2_rumble_resync(&c, 1000 * ms, 5 * ms); CHECK(c.end == 980 * ms);   // a tick long after: starts again
         s2_rumble_resync(&c, 1010 * ms, 5 * ms); CHECK(c.end == 980 * ms); }   // within a packet: the slots carry on
+    // A packet the link had no room for (pad_switch2_apple.m rumbleTick): its strongest sample is kept, and the next packet that goes out plays it in its first slot if that one has nothing on
+    {   s2_haptic a3[3] = {quiet, quiet, quiet}, b3[3] = {quiet, quiet, quiet}, weak = {385, 100, 481, 0}, ka, kb;
+        s2_haptic l3[3] = {quiet, weak, full}, r3[3] = {quiet, quiet, weak}, n3[3] = {quiet, quiet, quiet};
+        CHECK(s2_rumble_on3(l3, r3) && s2_rumble_on3(n3, r3) && !s2_rumble_on3(a3, b3));
+        s2_rumble_kept(l3, r3, &ka, &kb);   // each block's strongest sample, the left one on its own and the right one on its own
+        CHECK(ka.lf_amp == 1023 && ka.hf_amp == 1023 && kb.lf_amp == 100 && kb.hf_amp == 0);
+        CHECK(s2_rumble_again(a3, b3, &ka, &kb) && s2_haptic_same(&a3[0], &full) && s2_haptic_same(&b3[0], &weak) && s2_haptic_same(&a3[1], &quiet) && s2_haptic_same(&b3[2], &quiet));   // the first slot only
+        CHECK(!s2_rumble_again(a3, b3, &ka, &kb) && s2_haptic_same(&a3[0], &full));   // on now: a packet with a sample on is left alone
+        s2_rumble_kept(n3, n3, &ka, &kb);   // nothing on: each block keeps its first slot
+        CHECK(!s2_haptic_on(&ka) && !s2_haptic_on(&kb));
+        s2_haptic c3[3] = {quiet, quiet, quiet}, d3[3] = {quiet, quiet, quiet};
+        CHECK(!s2_rumble_again(c3, d3, &ka, &kb) && s2_haptic_same(&c3[0], &quiet) && s2_haptic_same(&d3[0], &quiet));   // nothing kept, nothing played
+        s2_rumble_kept(n3, r3, &ka, &kb);   // only the right block had a sample on
+        CHECK(!s2_haptic_on(&ka) && kb.lf_amp == 100 && s2_rumble_again(c3, d3, &ka, &kb) && s2_haptic_same(&c3[0], &quiet) && s2_haptic_same(&d3[0], &weak) && s2_rumble_on3(c3, d3)); }
 
     // A Joy-Con on its own: its side's buttons with the rail buttons as NpadButtons 24..27
     CHECK(s2_joy_buttons(S2_A | S2_SL_R | S2_SR_R | S2_UP, 1) == (DM_BTN_A | DM_BTN_RSL | DM_BTN_RSR));

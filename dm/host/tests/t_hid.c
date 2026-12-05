@@ -174,6 +174,11 @@ static void t_npads(void) {
 }
 
 
+// run20: the buttons a Pro Controller 2 mirrored as one sideways Joy-Con feeds its Joy layer (DmGamepad.m's two mirror call sites, pro_joy_rail there): buttons 0..15, and a shoulder held
+// on its side's rail key as well (side 0: the pad plays as the left Joy-Con, 1: the right one). This test cannot build the Objective-C front end, so the mask is spelled here a second time;
+// what it pins is the engine's part, that those rail bits reach the game's JoyLeft / JoyRight state
+static uint64_t mirrored(uint64_t m, int side) { return (m & 0xffff) | ((m & DM_BTN_L) ? (side ? DM_BTN_RSL : DM_BTN_LSL) : 0) | ((m & DM_BTN_R) ? (side ? DM_BTN_RSR : DM_BTN_LSR) : 0); }
+
 // Joy-Cons as devices of their own (dm_joy_attach / dm_joy_set): nothing changes until a front end reports a Joy-Con half; then the pair is a JoyDual npad, splits into JoyLeft and
 // JoyRight when the game asks for single assignment (or the controller applet needs another player), keeps the rail buttons, and has vibration handles per Joy-Con. Handheld: unchanged.
 static void t_joycons(void) {
@@ -226,7 +231,109 @@ static void t_joycons(void) {
     CHECK(h_hid_GetStyle(&(uint32_t){1}) == STYLE_JOYRIGHT, "one right Joy-Con alone: JoyRight on its own npad");
     dm_joy_attach(1, 0); dm_joy_attach(0, 0);
     CHECK(h_hid_GetStyle(&(uint32_t){0}) == STYLE_FULLKEY && h_hid_GetStyle(&(uint32_t){1}) == STYLE_FULLKEY, "no Joy-Con reported any more: full-key controllers, as before");
+
+    // The Pro-as-Joy-Con mirror (run20, DmGamepad.m): a lone Joy-Con has no L or R, and a game's "L + R" from one is its SL + SR — Super Mario Party Jamboree's title screen took neither
+    // while the mirror reported L and R on their own (run19). The side's SL and SR are set beside L and R, the other side's rail keys never, and none without a shoulder held
+    for (int js = 0; js < 2; js++) {   // 0: the pad plays as the left Joy-Con, 1: as the right one
+        uint64_t sl = js ? DM_BTN_RSL : DM_BTN_LSL, sr = js ? DM_BTN_RSR : DM_BTN_LSR, rails = DM_BTN_LSL | DM_BTN_LSR | DM_BTN_RSL | DM_BTN_RSR;
+        uint32_t style = js ? STYLE_JOYRIGHT : STYLE_JOYLEFT;
+        dm_joy_attach(0, 1u << js);
+        CHECK(h_hid_GetStyle(&(uint32_t){0}) == style, "the mirror: one half alone on player 1 is that side's single style");
+        dm_joy_set(0, js, mirrored(DM_BTN_L, js), 0, 0);
+        st = npad_of(0, style);
+        CHECK((st.buttons & rails) == sl && (st.buttons & DM_BTN_L), "the mirror's L: the side's SL beside it, no SR");
+        dm_joy_set(0, js, mirrored(DM_BTN_L | DM_BTN_R, js), 0, 0);
+        st = npad_of(0, style);
+        CHECK((st.buttons & rails) == (sl | sr) && (st.buttons & (DM_BTN_L | DM_BTN_R)) == (DM_BTN_L | DM_BTN_R), "the mirror's L + R: the side's SL + SR beside them, the other side's rail keys never");
+        dm_joy_set(0, js, mirrored(DM_BTN_A, js), 0, 0);
+        st = npad_of(0, style);
+        CHECK(!(st.buttons & rails) && !(st.buttons & (DM_BTN_L | DM_BTN_R)), "the mirror with no shoulder held: no rail bit, no L or R");
+        dm_joy_attach(0, 0);
+    }
+    CHECK(h_hid_GetStyle(&(uint32_t){0}) == STYLE_FULLKEY, "the mirror gone: full-key again");
     dm_haptics_route(0, 0); dm_pad_players(1); h_hid_SetStyles(0xffffffffu);
+}
+
+// run20: a full-key pad playing a sideways Joy-Con (dm_joy_mirror: DmGamepad.m's DM_PRO_AS_JOY mirror -- a Pro Controller 2's face keys by their labels and its left stick) under
+// the game's reading of a lone Joy-Con's report. That reading is this host's observation of Super Mario Party Jamboree (2026-12-06), the same as RetroArch's switch_joypad makes of a
+// real one: left -- its four keys are the horizontal grip's places, DOWN A, LEFT B, UP Y, RIGHT X; right -- X is A, A is B, B is Y, Y is X; and its stick is turned with the grip, a left
+// one's quarter turn counter-clockwise (x, y) -> (-y, x), a right one's clockwise (x, y) -> (y, -x). The reading is spelled out here, so what is pinned is the composite: every key and
+// every stick direction the mirror feeds comes out as pressed or pushed. A Joy-Con's own report (no mark) keeps the run16 tables and its stick as it came
+static uint64_t game_keys(uint64_t b, int side) {   // the face keys the game reads in a lone Joy-Con's report, side 0 a left one's (its direction keys), 1 a right one's
+    static const uint64_t from[2][4] = {{DM_BTN_DOWN, DM_BTN_LEFT, DM_BTN_RIGHT, DM_BTN_UP}, {DM_BTN_X, DM_BTN_A, DM_BTN_Y, DM_BTN_B}};   // the report's bits read as A, B, X, Y
+    uint64_t k = 0;
+    for (int i = 0; i < 4; i++) if (b & from[side][i]) k |= 1ull << i;
+    return k;
+}
+static void t_mirror(void) {
+    // Ways of pushing the stick: up, up-right, right, down-right, down, down-left, left, up-left. The direction keys of a report (NpadButton 16..19 of the left stick, 20..23 of the
+    // right one) are read as the same way, and the game turns them as it turns the axes: a left one's a step counter-clockwise (up is left), a right one's a step clockwise
+    static const int32_t dx[8] = {0, 1, 1, 1, 0, -1, -1, -1}, dy[8] = {1, 1, 0, -1, -1, -1, 0, 1};
+    // Of the four ways up, right, down, left: keybit is each way's key among the stick's four, keyway what the mirror adds to the way pushed to name the report's key, turn
+    // what the game adds to a report's key to name the way it reads (both mod 4)
+    static const int keybit[4] = {1, 2, 3, 0}, keyway[2] = {1, 3}, turn[2] = {3, 1};
+    static const char *const way[8] = {"up", "up-right", "right", "down-right", "down", "down-left", "left", "up-left"};
+    static const char *const card[4] = {"up", "right", "down", "left"}, *const face[4] = {"A", "B", "X", "Y"};
+    g_mode = 1; ids((uint32_t[]){0, 1}, 2); dm_pad_players(1);
+    h_hid_SetStyles(STYLE_FULLKEY | STYLE_JOYDUAL | STYLE_JOYLEFT | STYLE_JOYRIGHT);
+    for (int js = 0; js < 2; js++) {   // 0: the pad plays the left Joy-Con, 1: the right one
+        uint32_t style = js ? STYLE_JOYRIGHT : STYLE_JOYLEFT;
+        uint64_t others = DM_BTN_L | DM_BTN_R | DM_BTN_ZL | DM_BTN_ZR | DM_BTN_PLUS | DM_BTN_MINUS | DM_BTN_LS | DM_BTN_RS;
+        dm_joy_mirror(0, js); dm_joy_attach(0, 1u << js); dm_joy_set(0, js, 0, 0, 0);
+        CHECK(h_hid_GetStyle(&(uint32_t){0}) == style, "the mirror: its side's single style, as a Joy-Con's");
+        for (int k = 0; k < 4; k++) {   // each face key by itself: the game reads that key
+            dm_joy_set(0, js, 1ull << k, 0, 0);
+            NpadState st = npad_of(0, style);
+            char msg[160]; snprintf(msg, sizeof msg, "the mirror's face key %s, side %d: the game reads that key pressed; on the left none of its label's bits is left in the report", face[k], js);
+            CHECK(game_keys(st.buttons, js) == (1ull << k) && (js || !(st.buttons & 0xfull)), msg);
+        }
+        dm_joy_set(0, js, 0xfull, 0, 0);
+        CHECK(game_keys(npad_of(0, style).buttons, js) == 0xfull, "the mirror's four face keys together: all four read");
+        dm_joy_set(0, js, others, 0, 0);
+        CHECK((npad_of(0, style).buttons & others) == others, "the mirror's shoulder and system keys: read as they are");
+        for (int d = 0; d < 8; d++) {   // the stick, every way: the game's turn of the report gives the way it was pushed
+            dm_joy_set(0, js, 0, dx[d] * 20000, dy[d] * 20000);
+            NpadState st = npad_of(0, style);
+            int32_t x = js ? st.rx : st.lx, y = js ? st.ry : st.ly;   // the seat's stick field
+            int32_t gx = js ? y : -y, gy = js ? -x : x;   // the game's turn of it: left counter-clockwise, right clockwise
+            char msg[160]; snprintf(msg, sizeof msg, "the mirror's stick, side %d: pushed %s, the game reads it pushed %s", js, way[d], way[d]);
+            CHECK(gx == dx[d] * 20000 && gy == dy[d] * 20000 && (js ? st.lx == 0 && st.ly == 0 : st.rx == 0 && st.ry == 0), msg);
+            if (!(d & 1)) {   // a cardinal way: one direction key in the report, the one of the turned axes, and the game's turn of it names the way pushed
+                uint64_t keys = (st.buttons >> (js ? 20 : 16)) & 0xfu;
+                int kw = (d / 2 + keyway[js]) & 3;
+                snprintf(msg, sizeof msg, "the mirror's stick keys, side %d: pushed %s, the report's key is %s's and the game reads it as %s", js, way[d], card[kw], card[(kw + turn[js]) & 3]);
+                CHECK(keys == (1u << keybit[kw]) && ((kw + turn[js]) & 3) == d / 2, msg);
+            }
+        }
+    }
+    // Without the mark it is a Joy-Con's own report: the run16 tables and the stick as it came
+    dm_joy_attach(0, 0); dm_joy_attach(0, 1); dm_joy_set(0, 0, DM_BTN_A, 20000, 0);
+    { NpadState st = npad_of(0, STYLE_JOYLEFT); CHECK((st.buttons & 0xffff) == DM_BTN_UP && st.lx == 20000 && st.ly == 0, "a left Joy-Con's own report: A is UP and its stick as it came, as before"); }
+    dm_joy_attach(0, 2); dm_joy_set(0, 1, DM_BTN_A, 0, 20000);
+    { NpadState st = npad_of(0, STYLE_JOYRIGHT); CHECK((st.buttons & 0xffff) == DM_BTN_X && st.rx == 0 && st.ry == 20000, "a right Joy-Con's own report: A is X and its stick as it came, as before"); }
+    // The mark of the other side is not this seat's
+    dm_joy_mirror(0, 1); dm_joy_attach(0, 1); dm_joy_set(0, 0, DM_BTN_A, 20000, 0);
+    { NpadState st = npad_of(0, STYLE_JOYLEFT); CHECK((st.buttons & 0xffff) == DM_BTN_UP && st.lx == 20000 && st.ly == 0, "a right mirror's mark, and the pad reports a left Joy-Con only: that seat is not mirrored (A is UP, the stick as it came)"); }
+    // A pair is never the mirror's, whatever mark is left on its pad: JoyDual stays raw (run16)
+    dm_joy_attach(0, 0); dm_joy_mirror(0, 0); dm_joy_attach(0, 3); dm_joy_set(0, 0, DM_BTN_A, 20000, 0); dm_joy_set(0, 1, DM_BTN_A, 0, 20000);
+    { NpadState st = npad_of(0, STYLE_JOYDUAL); CHECK(st.attributes == (ATTR_CONNECTED | ATTR_LEFT_CONN | ATTR_RIGHT_CONN) && (st.buttons & 0xffff) == DM_BTN_A && st.lx == 20000 && st.ly == 0 && st.rx == 0 && st.ry == 20000, "a pair: never the mirror's, both halves raw as before"); }
+    dm_joy_attach(0, 0);
+    // A bad player or side marks nothing: player 2's own left Joy-Con keeps its table
+    dm_pad_players(3); dm_joy_attach(1, 1);
+    dm_joy_mirror(1, 2); dm_joy_mirror(1, -1); dm_joy_mirror(DM_PLAYERS, 0); dm_joy_mirror(-1, 1); dm_joy_set(1, 0, DM_BTN_A, 0, 0);
+    CHECK((npad_of(1, STYLE_JOYLEFT).buttons & 0xffff) == DM_BTN_UP, "a bad side or player marks nothing: player 2's left Joy-Con keeps A as UP");
+    dm_joy_attach(1, 0); dm_pad_players(1);
+    dm_joy_mirror(0, 0); dm_joy_attach(0, 1); dm_joy_set(0, 0, DM_BTN_A, 0, 0);
+    CHECK((npad_of(0, STYLE_JOYLEFT).buttons & 0xffff) == DM_BTN_DOWN, "a left mirror's mark: A is DOWN");
+    // Leaving: dm_joy_attach drops the mark with its seat, and the next mark is the next report's word
+    dm_joy_attach(0, 0); dm_joy_attach(0, 1); dm_joy_set(0, 0, DM_BTN_A, 0, 0);
+    CHECK((npad_of(0, STYLE_JOYLEFT).buttons & 0xffff) == DM_BTN_UP, "the mirror gone with the seat (dm_joy_attach 0): a Joy-Con's table again");
+    dm_joy_attach(0, 0); dm_joy_mirror(0, 0); dm_joy_attach(0, 0); dm_joy_attach(0, 1); dm_joy_set(0, 0, DM_BTN_A, 0, 0);
+    CHECK((npad_of(0, STYLE_JOYLEFT).buttons & 0xffff) == DM_BTN_UP, "a mark given before the seat was dropped does not survive the drop");
+    // The mark never outlives its side: a pad that reports a Joy-Con of the other side alone has dropped it, so a left Joy-Con that takes the seat after is not mirrored
+    dm_joy_attach(0, 0); dm_joy_mirror(0, 0); dm_joy_attach(0, 2); dm_joy_attach(0, 1); dm_joy_set(0, 0, DM_BTN_A, 20000, 0);
+    { NpadState st = npad_of(0, STYLE_JOYLEFT); CHECK((st.buttons & 0xffff) == DM_BTN_UP && st.lx == 20000 && st.ly == 0, "a left mark, then the pad reports a right Joy-Con only: the mark is gone with its side"); }
+    h_hid_SetStyles(0xffffffffu);
 }
 
 // A Joy-Con's mouse sensor (dm_joy_mouse): its JcmsState ring by handle (npad id, JcmsType 0 left / 1 right), newest first; none for a Joy-Con that never reported
@@ -615,6 +722,7 @@ int main(void) {
     t_script();
     t_vibration();
     t_joycons();
+    t_mirror();
     t_jcms();
     t_rumble_log();
     t_motion_threads();
