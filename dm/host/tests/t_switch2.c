@@ -161,23 +161,35 @@ int main(void) {
     // Far edge down: gravity toward +y and a turn about -x (the recorded movements above)
     float pa[3] = {-0.2f, 0.f, -0.98f}, pr[3] = {0.f, -0.3f, 0.f}, fa[3] = {0.f, 0.2f, -0.98f}, fr[3] = {-0.3f, 0.f, 0.f}, ta[3], tr[3], ua[3], ur[3];
     s2_turn_z(pa, 0, ta); CHECK(ta[0] == -0.2f && ta[1] == 0.f && ta[2] == -0.98f);   // 0: the pad's own frame
-    s2_turn_z(pa, 2, ua); CHECK(ua[0] == 0.2f && ua[1] == 0.f && ua[2] == -0.98f && s2_joy_turn(0, 4) == 1);   // 2: (-x, -y, z); a turn past 3 is none given: the seat's own
-    s2_turn_z(pa, 3, ta); s2_turn_z(pr, 3, tr); s2_turn_z(fa, 3, ua); s2_turn_z(fr, 3, ur);   // the right seat: (y, -x, z), its x forward and its y the player's left
+    s2_turn_z(pa, 2, ua); CHECK(ua[0] == 0.2f && ua[1] == 0.f && ua[2] == -0.98f && s2_joy_turn(0, 8) == 3);   // 2: (-x, -y, z); a turn past 7 is none given: the seat's own
+    s2_turn_z(pa, 3, ta); s2_turn_z(pr, 3, tr); s2_turn_z(fa, 3, ua); s2_turn_z(fr, 3, ur);   // 3: (y, -x, z), the left seat's own
     CHECK(ta[0] == 0.f && fabsf(ta[1] - 0.2f) < 1e-7f && ta[2] == -0.98f && tr[0] == -0.3f && tr[1] == 0.f && tr[2] == 0.f);   // left edge down: gravity along its y, a turn about its x
     CHECK(ua[0] == 0.2f && ua[1] == 0.f && ua[2] == -0.98f && ur[0] == 0.f && ur[1] == 0.3f && ur[2] == 0.f);                 // far edge down: gravity along its x, a turn about its y
-    s2_turn_z(pa, 1, ta); s2_turn_z(pr, 1, tr); s2_turn_z(fa, 1, ua); s2_turn_z(fr, 1, ur);   // the left seat: (-y, x, z), its x back and its y the player's right
+    s2_turn_z(pa, 1, ta); s2_turn_z(pr, 1, tr); s2_turn_z(fa, 1, ua); s2_turn_z(fr, 1, ur);   // 1: (-y, x, z), the right seat's own
     CHECK(ta[0] == 0.f && fabsf(ta[1] + 0.2f) < 1e-7f && ta[2] == -0.98f && tr[0] == 0.3f && tr[1] == 0.f && tr[2] == 0.f);   // left edge down: gravity against its y, a turn about its x
     CHECK(ua[0] == -0.2f && ua[1] == 0.f && ua[2] == -0.98f && ur[0] == 0.f && ur[1] == -0.3f && ur[2] == 0.f);               // far edge down: gravity against its x, a turn about its y
     int16_t praw[6] = {100, 200, 4096, 10, 20, 30}; float pacc[3], prot[3];   // the Pro 2's own counts, flat and upright
     s2_motion(praw, s2_map_pro, NULL, S2_GYRO_RAD, pacc, prot);
-    for (int seat = 0; seat < 2; seat++) {   // the seat's own turn is the other side's alone map on the same counts: that Joy-Con in its sideways pose reads as this seat should
+    for (int k = 0; k < 4; k++) {   // 4..7: the turn k with the feed's first axis negated after it (the game's fore and aft); the second axis and z as with k
+        s2_turn_z(pa, k, ta); s2_turn_z(pa, k | 4, ua); s2_turn_z(fr, k, tr); s2_turn_z(fr, k | 4, ur);
+        CHECK(ua[0] == -ta[0] && ua[1] == ta[1] && ua[2] == ta[2] && ur[0] == -tr[0] && ur[1] == tr[1] && ur[2] == tr[2]);
+    }
+    float sa[3] = {0.3f, -0.4f, 0.5f};
+    s2_turn_z(sa, 4, ta); CHECK(ta[0] == -0.3f && ta[1] == -0.4f && ta[2] == 0.5f);   // 4: (-x, y, z)
+    s2_turn_z(sa, 5, ta); CHECK(ta[0] == -0.4f && ta[1] == 0.3f && ta[2] == 0.5f);    // 5: (y, x, z)
+    s2_turn_z(sa, 6, ta); CHECK(ta[0] == 0.3f && ta[1] == 0.4f && ta[2] == 0.5f);     // 6: (x, -y, z)
+    s2_turn_z(sa, 7, ta); CHECK(ta[0] == 0.4f && ta[1] == -0.3f && ta[2] == 0.5f);    // 7: (-y, -x, z)
+    for (int seat = 0; seat < 2; seat++) {   // the seat's own turn is its own side's alone map on the same counts: fed as a real Joy-Con of its side reports (run20's turns gave it the other side's)
         s2_turn_z(pacc, s2_joy_turn(seat, -1), ta); s2_turn_z(prot, s2_joy_turn(seat, -1), tr);
-        s2_motion(praw, seat ? s2_map_left_alone : s2_map_right_alone, NULL, S2_GYRO_RAD, ua, ur);
+        s2_motion(praw, seat ? s2_map_right_alone : s2_map_left_alone, NULL, S2_GYRO_RAD, ua, ur);
         for (int i = 0; i < 3; i++) CHECK(fabsf(ta[i] - ua[i]) < 1e-7f && fabsf(tr[i] - ur[i]) < 1e-7f);
     }
-    CHECK(s2_joy_turn(1, -1) == 3 && s2_joy_turn(0, -1) == 1 && s2_joy_turn(1, 0) == 0 && s2_joy_turn(0, 2) == 2);
-    CHECK(s2_turn_parse(NULL) == -1 && s2_turn_parse("") == -1 && s2_turn_parse("4") == -1 && s2_turn_parse("-1") == -1 && s2_turn_parse("2x") == -1 && s2_turn_parse("x") == -1);
-    CHECK(s2_turn_parse("0") == 0 && s2_turn_parse("1") == 1 && s2_turn_parse("3") == 3);
+    CHECK(s2_joy_turn(1, -1) == 1 && s2_joy_turn(0, -1) == 3 && s2_joy_turn(1, 0) == 0 && s2_joy_turn(0, 2) == 2);   // the seats' own since run21: a half turn on from run20's 3 and 1
+    CHECK(s2_joy_turn(1, 4) == 4 && s2_joy_turn(0, 7) == 7 && s2_joy_turn(1, 8) == 1 && s2_joy_turn(0, -2) == 3);
+    CHECK(s2_turn_parse(NULL) == -1 && s2_turn_parse("") == -1 && s2_turn_parse("8") == -1 && s2_turn_parse("-1") == -1 && s2_turn_parse("4x") == -1 && s2_turn_parse("x") == -1);
+    CHECK(s2_turn_parse("0x4") == -1 && s2_turn_parse("9") == -1);
+    CHECK(s2_turn_parse("0") == 0 && s2_turn_parse("1") == 1 && s2_turn_parse("3") == 3 && s2_turn_parse("4") == 4 && s2_turn_parse("5") == 5);
+    CHECK(s2_turn_parse("6") == 6 && s2_turn_parse("7") == 7);
     // Rest offset: a second of nearly constant samples is learned, motion resets, a large offset is not rest
     s2_rest rs; memset(&rs, 0, sizeof rs); int16_t q[6] = {0, 0, 4096, 18, -20, -4};
     for (int i = 0; i < S2_REST_N - 1; i++) { q[3] = 18 + (i & 1); s2_rest_update(&rs, q); }

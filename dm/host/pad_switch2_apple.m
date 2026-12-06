@@ -20,7 +20,7 @@ static int g_verbose, g_motion_right = 1, g_motion = 1, g_active = 1, g_joy = 1;
 static float g_gyro = S2_GYRO_RAD;
 static int8_t g_map[6];
 static int g_map_set;               // DM_SW2_MAP overrides the per-layout maps
-static int g_joy_turn = -1;         // DM_SW2_MOTION_TURN: the quarter turns a Pro Controller 2's sample takes for the sideways Joy-Con seat it plays as (s2_joy_turn); -1 the seat's own
+static int g_joy_turn = -1;         // DM_SW2_MOTION_TURN: the turn a Pro Controller 2's sample takes for the sideways Joy-Con seat it plays as (s2_joy_turn: 0..3 quarter turns, 4..7 the same mirrored in the feed's first axis); -1 the seat's own
 static uint8_t g_host[6];           // this host's Bluetooth address, little endian, as a bonded controller's wake advertisement carries it
 static int g_host_known;
 
@@ -98,6 +98,8 @@ static s2_pad *s2_pad_for(uint16_t pid) {   // a Joy-Con joins a pad that has th
     // came back, so commands go to _vc from then on, and the side report gives its buttons, stick and motion (_sm: the last orientation of its compact motion)
     CBCharacteristic *_vc, *_side; BOOL _viaVc, _replied; s2_side_motion _sm;
     int _player;   // the player at the last read (playerSync): a pad waiting for its first button press (DM_PAD_PRESS_TO_JOIN) gets one later
+    int _joySeat;   // the sideways Joy-Con seat a Pro Controller 2's motion feed last went to (DM_PRO_AS_JOY), 1 left or 2 right; 0 none yet, as a new session's ivars are. The turn the seat takes
+                    // is logged when it changes: once per seat, again after a change of seat or a reconnect
     int16_t _mouseX, _mouseY; BOOL _mouseSeen, _mouseOn;   // _mouseOn: its mouse sensor is turned on (features)   // the mouse sensor's counters at the last report
     s2_hold _hold;   // the choosing gesture this Joy-Con holds now (s2_gesture)
 }
@@ -384,7 +386,12 @@ static s2_pad *s2_pad_for(uint16_t pid) {   // a Joy-Con joins a pad that has th
             // run20: turned about the face normal into the sideways Joy-Con's own frame (s2_joy_turn, switch2_proto.h), as the real one's feed below is: the pad lies flat with
             // its shoulder edge forward, and the game reads the seat as a Joy-Con turned a quarter about the vertical. Sent as it was, the two tilt axes changed places
             // (Jamboree: pressing the pad's left and right edges sped up and slowed down, tipping its near and far edges steered)
-            if (js >= 0) { float jacc[3], jrot[3]; int k = s2_joy_turn(js, g_joy_turn); s2_turn_z(acc, k, jacc); s2_turn_z(rot, k, jrot); dm_motion_set_joy(player, js, jacc, jrot, ts); }
+            // run21: the turn in force is logged once when a seat's feed starts, again after a change of seat or a reconnect, so the log says which way the pad's motion was fed
+            if (js >= 0) {
+                int k = s2_joy_turn(js, g_joy_turn);
+                if (_joySeat != js + 1) { _joySeat = js + 1; LOG("[sw2] Pro Controller 2 as %s Joy-Con: motion turn %d (DM_SW2_MOTION_TURN=%d)", js ? "right" : "left", k, g_joy_turn); }
+                float jacc[3], jrot[3]; s2_turn_z(acc, k, jacc); s2_turn_z(rot, k, jrot); dm_motion_set_joy(player, js, jacc, jrot, ts);
+            }
         }
     }
     if (_pid == S2_PID_PRO || !g_joy || player < 0) return;
@@ -624,7 +631,7 @@ int dm_switch2_start(const dm_switch2_front *front) {
     e = getenv("DM_SW2_MOTION"); g_motion = !e || atoi(e);
     e = getenv("DM_SW2_MOTION_SIDE"); g_motion_right = !(e && (e[0] == 'L' || e[0] == 'l'));
     e = getenv("DM_SW2_MAP"); if (e && !(g_map_set = s2_map_parse(e, g_map))) LOG("[sw2] DM_SW2_MAP is not six numbers of 1..6 (signs allowed), like -1,-2,-3,4,5,6: using the built-in maps");
-    e = getenv("DM_SW2_MOTION_TURN"); g_joy_turn = s2_turn_parse(e); if (e && *e && g_joy_turn < 0) LOG("[sw2] DM_SW2_MOTION_TURN is not 0..3 (quarter turns about the face normal, for a Pro Controller 2 playing as a sideways Joy-Con): using the seat's own");
+    e = getenv("DM_SW2_MOTION_TURN"); g_joy_turn = s2_turn_parse(e); if (e && *e && g_joy_turn < 0) LOG("[sw2] DM_SW2_MOTION_TURN is not 0..7 (quarter turns about the face normal for a Pro Controller 2 playing as a sideways Joy-Con, from 4 the same mirrored in the feed's first axis): using the seat's own");
     e = getenv("DM_SW2_GYRO_DPS"); if (e && atof(e) > 0) g_gyro = (float)atof(e) * 3.14159265358979323846f / 180.f;
     for (int i = 1; i <= 8; i++) {   // the in-game menu's combos persist in UserDefaults ("launcher.DM_SW2_GLC_i"), written on every edit; override 0, so an explicit env wins
         char name[64];

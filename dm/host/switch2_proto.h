@@ -565,10 +565,12 @@ static inline const int8_t *s2_pad_map(const s2_pad_state *p, const s2_dev *dev)
 // A Pro Controller 2 playing as a sideways Joy-Con (DM_PRO_AS_JOY, pad_switch2_apple.m) gives its seat this same sample turned about the face normal, into the frame a real
 // Joy-Con's own feed on that seat is in (the pair's map above: the controller's own axes), which the game reads as a Joy-Con held sideways. Flat with its shoulder edge forward,
 // the Pro 2's x is the player's right and its y forward; the sideways Joy-Con is that upright pose turned a quarter about the vertical, so in the player's hand its x is forward
-// and its y the player's left (the right one, its top to the left), or its x is back and its y the player's right (the left one, its top to the right). So the right seat takes
-// (y, -x, z) of the Pro 2's sample and the left seat (-y, x, z); z either way. k counts quarter turns, right-handed about z: 0 none (the Pro 2's own frame, what run18 sent),
-// 1 (-y, x, z), 2 (-x, -y, z), 3 (y, -x, z). On the Pro 2's own counts the turned sample is the other side's alone map (the left seat's s2_map_right_alone, the right seat's
-// s2_map_left_alone)
+// and its y the player's left (the right one, its top to the left), or its x is back and its y the player's right (the left one, its top to the right). A quarter turn either way
+// puts the pad's fore and aft on the feed's first axis, the one the game reads as speeding up and slowing down, and its left and right on the second, which steers; which
+// quarter is each seat's own is measured, not taken from that pose (s2_joy_turn); z either way. k counts quarter turns, right-handed about z: 0 none (the Pro 2's own frame,
+// what run18 sent), 1 (-y, x, z), 2 (-x, -y, z), 3 (y, -x, z). 4..7 are the turn k - 4 with the first axis negated after it: 4 (-x, y, z), 5 (y, x, z), 6 (x, -y, z), 7 (-y, -x, z),
+// the mirror image, left and right as with k - 4 and fore and aft the other way, which no quarter turn gives. On the Pro 2's own counts the turned sample is an alone map's:
+// 1 gives s2_map_right_alone's and 3 s2_map_left_alone's, so with the seats' own a seat is fed as a real Joy-Con of its side reports (run20's 3 and 1 fed it the other side's)
 static inline void s2_turn_z(const float in[3], int k, float out[3]) {
     float x = in[0], y = in[1];
     switch (k & 3) {
@@ -577,15 +579,20 @@ static inline void s2_turn_z(const float in[3], int k, float out[3]) {
         case 3: out[0] = y; out[1] = -x; break;
         default: out[0] = x; out[1] = y;
     }
+    if (k & 4) out[0] = -out[0];   // the mirror (4..7): fore and aft only
     out[2] = in[2];
 }
-// The quarter turns seat (0 left, 1 right) takes: turn, where DM_SW2_MOTION_TURN is 0..3; else the seat's own, 3 for the right seat and 1 for the left
-static inline int s2_joy_turn(int seat, int turn) { return turn >= 0 && turn <= 3 ? turn : seat == 1 ? 3 : 1; }
-// DM_SW2_MOTION_TURN: 0..3 quarter turns; -1 when unset or not one of them
+// The turn seat (0 left, 1 right) takes: turn, where DM_SW2_MOTION_TURN is 0..7; else the seat's own, 1 for the right seat and 3 for the left. Measured by Chen on
+// 2026-12-06 15:58, the pad flat: on run20's own turns (3 right, 1 left) both seats alike slowed down pressed forward, sped up lifted, and steered the other way pressed
+// left and right. Left and right a half turn off, the half turn turns fore and aft with it: the right seat's own is half a turn on from 3, and the left seat's half a turn on
+// from 1 for behaving alike (by that rule, not measured on its own). So pressing forward speeds up from now on, which no test has confirmed yet; where it should slow down,
+// that is the mirror, 5 for the right seat and 7 for the left
+static inline int s2_joy_turn(int seat, int turn) { return turn >= 0 && turn <= 7 ? turn : seat == 1 ? 1 : 3; }
+// DM_SW2_MOTION_TURN: 0..7, the quarter turns 0..3 and from 4 the same mirrored (s2_turn_z); -1 when unset or not one of them
 static inline int s2_turn_parse(const char *s) {
     if (!s || !*s) return -1;
     char *e; long v = strtol(s, &e, 10);
-    return !*e && v >= 0 && v <= 3 ? (int)v : -1;
+    return !*e && v >= 0 && v <= 7 ? (int)v : -1;
 }
 // Gyro rest offset: a Joy-Con 2 at rest reads about 1.3 degrees per second off. About a second of samples in which the gyro and accelerometer hardly vary is a controller lying or held
 // still; its mean is the offset (blended with the one before). An offset past 4 degrees per second is not taken: that is a slow turn, not rest.
