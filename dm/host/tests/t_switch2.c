@@ -2,12 +2,15 @@
 // stick calibration, and how one or two controllers make a pad
 #include <stdio.h>
 #include <stdlib.h>
-#include "../switch2_proto.h"
+#include "../pad_switch2_apple.h"   // switch2_proto.h, and the pad list with the rumble sink rule s2_sink_again
 
 static int checks, fails;
 #define CHECK(c) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); } } while (0)
 
 static size_t unhex(const char *h, uint8_t *out) { size_t n = 0; for (; h[0] && h[1]; h += 2) { unsigned v; sscanf(h, "%2x", &v); out[n++] = (uint8_t)v; } return n; }
+
+static s2_pad *g_tp[3]; static int g_tpp[3];   // the pads of the s2_sink_again check and the player of each
+static int t_player(s2_pad *p) { for (int i = 0; i < 3; i++) if (g_tp[i] == p) return g_tpp[i]; return -1; }
 
 int main(void) {
     uint8_t b[128]; size_t n; s2_report r = {0};
@@ -378,6 +381,20 @@ int main(void) {
         CHECK(!s2_side_to_common(s1, 7, 1, 0, grad, NULL, c) && !s2_side_to_common(NULL, 63, 1, 0, grad, NULL, c));
         CHECK(s2_side_to_common(s1, 0x2C, 1, 0, grad, NULL, c) && s2_report_parse(c, 63, &rr) && rr.raw[0] == 0);   // cut short: buttons and stick, no motion
         CHECK(s2_clamp16(NAN) == 0 && s2_clamp16(50000.f) == 32767 && s2_clamp16(-50000.f) == -32767);
+    }
+    // run22: the players whose rumble sink is attached again when the game starts (s2_sink_again). A pad that connected before the haptics existed holds its player and gets
+    // it; one waiting for its first button press (DM_PAD_PRESS_TO_JOIN) does not, it gets the sink at that press; merged, none: player 1's rumble follows the controller last used
+    {
+        s2_pad pads[3]; memset(pads, 0, sizeof pads);
+        pads[0].next = &pads[1]; pads[1].next = &pads[2];
+        g_tp[0] = &pads[0]; g_tp[1] = &pads[1]; g_tp[2] = &pads[2];
+        g_tpp[0] = -1; g_tpp[1] = 0; g_tpp[2] = 2;   // by pad: one waiting, players 1 and 3
+        CHECK(s2_sink_again(pads, 0, t_player) == 0x5 && s2_sink_again(pads, 1, t_player) == 0);
+        g_tpp[1] = -1; g_tpp[2] = 0;
+        CHECK(s2_sink_again(pads, 0, t_player) == 0x1);
+        g_tpp[0] = g_tpp[1] = g_tpp[2] = -1;
+        CHECK(s2_sink_again(pads, 0, t_player) == 0);
+        CHECK(s2_sink_again(&pads[1], 0, t_player) == 0 && s2_sink_again(NULL, 0, t_player) == 0 && s2_sink_again(pads, 0, NULL) == 0);
     }
     printf("t_switch2: %d checks, %d failed\n", checks, fails);
     return fails != 0;

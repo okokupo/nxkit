@@ -462,8 +462,10 @@ static s2_pad *s2_pad_for(uint16_t pid) {   // a Joy-Con joins a pad that has th
     CBUUID *vr = [CBUUID UUIDWithString:@S2_UUID_VIB_JOYCON_R], *vl = [CBUUID UUIDWithString:@S2_UUID_VIB_JOYCON_L], *vp = [CBUUID UUIDWithString:@S2_UUID_VIB_PRO];
     CBUUID *vcr = [CBUUID UUIDWithString:@S2_UUID_VC_JOYCON_R], *vcl = [CBUUID UUIDWithString:@S2_UUID_VC_JOYCON_L];
     CBUUID *sr = [CBUUID UUIDWithString:@S2_UUID_SIDE_JOYCON_R], *sl = [CBUUID UUIDWithString:@S2_UUID_SIDE_JOYCON_L];
+    static BOOL serviceTold;   // run22, once per run: switch2_proto.h names the characteristics, not the service they sit in, so a controller the system itself is connected to (it does not advertise) cannot yet be taken back by CBCentralManager retrieveConnectedPeripheralsWithServices: this names the service to ask for
     for (CBCharacteristic *c in s.characteristics) {
-        if ([c.UUID isEqual:wr]) _wr = c; else if ([c.UUID isEqual:rs]) _rsp = c; else if ([c.UUID isEqual:in]) _inp = c;
+        if ([c.UUID isEqual:wr]) _wr = c; else if ([c.UUID isEqual:rs]) _rsp = c;
+        else if ([c.UUID isEqual:in]) { _inp = c; if (!serviceTold) { serviceTold = YES; LOG("[sw2] %s: its input report sits in GATT service %s", s2_kind(_pid), s.UUID.UUIDString.UTF8String); } }
         else if ([c.UUID isEqual:vr] || [c.UUID isEqual:vl] || [c.UUID isEqual:vp]) _vib = c;
         else if ([c.UUID isEqual:vcr] || [c.UUID isEqual:vcl]) _vc = c;
         else if ([c.UUID isEqual:sr] || [c.UUID isEqual:sl]) _side = c;

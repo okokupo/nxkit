@@ -808,6 +808,12 @@ static void pads_start(void) {
     LOG("front end: %s", g_merge ? "every controller is player 1 (DM_PAD_MERGE)" : "each controller is a player of its own, the touch gamepad plays with player 1");
     if (g_press_to_join) LOG("front end: a controller becomes a player at its first button press, the lowest player free (DM_PAD_PRESS_TO_JOIN)");
     dm_switch2_ensure_started();
+    // run22: a pad that connected while the launcher was up (the transport scans from there) took its player before the game's haptics existed, and the rumble sink its attach
+    // asked for was dropped (haptics_apple.m: no queue yet): attached now that they are started (startGame: dm_haptics_apple_init, then this view). Chen, 2026-12-06: a Pro
+    // Controller 2 connected on the launcher's page gave no rumble in the game, one connected in the game did (s2_sink_again: every pad that holds a player, none merged)
+    unsigned again = s2_sink_again(dm_switch2_pads(), g_merge, s2pad_player);
+    for (int p = 0; p < DM_PLAYERS; p++) if (again & (1u << p)) dm_haptics_apple_set_sink(p, dm_switch2_rumble);
+    if (again) LOG("front end: Switch 2 controllers connected before the game started: their rumble is attached (players 0x%x)", again);
 }
 // Starts the Switch 2 BLE transport once (the launcher calls it at appear, so a pad is pairable before the game starts; pads_start reuses this at game time).
 // The toggle gate must come BEFORE latching: at launcher appear DM_SW2 is not setenv'd yet (apply runs at Play), so an unconditional latch here would dead-lock the game-time start.

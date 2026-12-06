@@ -429,7 +429,10 @@ static void configure(int p, GCController *controller) {
     dm_haptics_route(p, channels[p].count != 0);
 }
 void dm_haptics_apple_set_sink(int p, void (*sink)(const dm_haptic_state *)) {
-    if (!queue || p < 0 || p >= DM_PLAYERS) return;
+    if (p < 0 || p >= DM_PLAYERS) return;
+    // run22: said, not dropped in silence -- a Switch 2 pad connected on the iOS launcher's page asked for its sink here (DmGamepad.m s2pad_attach) and never buzzed in the
+    // game; the front end attaches it again when the game starts the haptics (pads_start, s2_sink_again)
+    if (!queue) { if (sink) fprintf(stderr, "haptics: player %d's rumble sink was asked for before the haptics started: not set until the game starts\n", p + 1); return; }
     pthread_mutex_lock(&routeLock);
     dm_haptics_route(p, 0);   // invalidate queued work before changing the output
     dispatch_sync(queue, ^{ sink_silence(p); sinks[p] = sink; configure(p, controllers[p]); });

@@ -44,5 +44,17 @@ void dm_switch2_rumble(const dm_haptic_state *state);
 // attaches sinks only when a controller joins). A no-op with no connected controller.
 void dm_switch2_rumble_sink_attach(int player);
 
+// run22: the players whose rumble sink is attached again when the game starts (a bit per 0-based player). A pad that connected before the game's haptics existed (one connected
+// while the iOS launcher was up, where the transport scans from: Launcher.swift) already holds its player, but the sink its attach asked for was dropped (dm_haptics_apple_set_sink
+// without the haptics queue, haptics_apple.m), so the game's vibration never reached it: Chen, 2026-12-06, a Pro Controller 2 connected on the launcher's page gave no rumble,
+// one connected in the game did. player() is the front end's 0-based player of a pad, -1 without one: a pad waiting for its first button press (DM_PAD_PRESS_TO_JOIN) gets its
+// sink at that press, as before. Merged (DM_PAD_MERGE: every pad is player 1), 0: there player 1's rumble follows the controller last used, at its next press
+static inline unsigned s2_sink_again(s2_pad *pads, int merged, int (*player)(s2_pad *)) {
+    unsigned mask = 0;
+    if (merged) return 0;
+    for (; pads; pads = pads->next) { int p = player ? player(pads) : -1; if (p >= 0 && p < 32) mask |= 1u << p; }
+    return mask;
+}
+
 // The in-game menu's back-paddle slots: re-read one slot's environment value and rebuild the mapping (front_ios.m dm_setting_live calls it)
 void dm_switch2_paddle_live(const char *env, const char *value);
