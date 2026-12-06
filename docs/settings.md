@@ -5,6 +5,7 @@ The screen before the game starts shows the settings the game supports. A settin
 - [Tested defaults](#tested-defaults)
 - [Game](#game): [Frame rate](#frame-rate), [Render scale](#render-scale), [Console mode](#console-mode), [Upscaling](#upscaling), [Game's upscaler](#games-upscaler), [Game language](#game-language), [Picture](#picture), [Frame-rate counter](#frame-rate-counter)
 - [Controls](#controls): [Touch feedback](#touch-feedback), [Game rumble](#game-rumble), [Rumble strength](#rumble-strength), [Rumble cutoff](#rumble-cutoff), [Press a button to join](#press-a-button-to-join)
+- [Pro Controller 2](#pro-controller-2): [Switch 2 controllers](#switch-2-controllers), [Switch 2 motion](#switch-2-motion), [Switch 2 rumble](#switch-2-rumble), [Switch 2 deadzone](#switch-2-deadzone), [GameCube trigger](#gamecube-trigger), [Left back button 1 / Right back button 1](#left-back-button-1--right-back-button-1), [Pro Controller as a sideways Joy-Con](#pro-controller-as-a-sideways-joy-con)
 - [Performance](#performance): [Frame buffering](#frame-buffering), [Metal 4 pipelines](#metal-4-pipelines), [Pipeline prebuild](#pipeline-prebuild), [Encode thread](#encode-thread), [Hold frames when late](#hold-frames-when-late), [Performance HUD](#performance-hud), [Reset to tested defaults](#reset-to-tested-defaults)
 - [The Mac settings window](#the-mac-settings-window): [Display mode](#display-mode)
 - [In-game menu](#in-game-menu)
@@ -115,9 +116,38 @@ A controller's vibration weaker than this stays off, and the rest is spread over
 
 Off by default: each controller is a player as soon as it connects, in the order the system lists them. On: a controller becomes a player only when you press one of its buttons, as the lowest player free, so the players choose their order and how many play. That press also reaches the game. When a game asks for more players than have joined, a prompt over the game waits for the others to press a button; B closes it.
 
+
+## Pro Controller 2
+
+The rows that only a Switch 2 controller has: the Pro Controller 2 and Joy-Con 2. Rows every controller has (the back buttons `DM_PAD_GL` / `DM_PAD_GR`, rumble, stick dead zones) stay in [Controls](#controls).
+
 ### Switch 2 controllers
 
-**Off** by default. On, the game takes Joy-Con 2 and Pro Controller 2 over Bluetooth: hold the small Sync button on one during the game, until its player lights sweep, to pair it. On the Mac it pairs with this Mac, and after that a press of any of its buttons connects it ([Switch 2 controllers](playing.md#switch-2-controllers-mac)); macOS asks for Bluetooth access the first time, and again after the app is packed again. On iPhone and iPad it is used without pairing, so hold Sync again after each start of the game ([on iPhone and iPad](playing.md#switch-2-controllers-iphone-and-ipad)); iOS asks for Bluetooth access the first time. In an `env.txt`: `DM_SW2=1`.
+**Off** by default. On, the game takes Joy-Con 2 and Pro Controller 2 over Bluetooth: hold the small Sync button on one during the game, until its player lights sweep, to pair it. On the Mac it pairs on the launcher's page, before the game starts.
+
+### Switch 2 motion
+
+Off by default. On, a connected Switch 2 controller's gyroscope and accelerometer drive the game's motion controls (experimental).
+
+### Switch 2 rumble
+
+On by default: a Pro Controller 2's HD rumble on the Switch 2 channel.
+
+### Switch 2 deadzone
+
+How much of a Switch 2 controller's stick centre is ignored, in raw counts (0–120, step 5).
+
+### GameCube trigger
+
+How deep a GameCube controller's analogue trigger must be pressed to count as pressed, in report counts (0–255, step 16). For the NSO GameCube controller.
+
+### Left back button 1 / Right back button 1
+
+Which button the Pro Controller 2's left / right back button (GL / GR) triggers. One back button presses all its slots that are not Off.
+
+### Pro Controller as a sideways Joy-Con
+
+Off by default. On (Left or Right), an ordinary iOS controller (Pro Controller 2, Backbone, …) plays as a sideways Joy-Con, for games that need one (Super Mario Party Jamboree). When the controller's own motion works it drives the Joy-Con's sensors; otherwise the phone's gyroscope stands in.
 
 ## Performance
 

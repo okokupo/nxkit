@@ -27,20 +27,20 @@ DM_SHOW_FPS	toggle	-	build:DM_SHOW_FPS	platform:ios	Game	帧率显示
 DM_TOUCH_HAPTICS	toggle	-	1	platform:ios	Controls	触屏反馈
 DM_PAD_GL	choice	none=无,b=B（冲刺/取消）,a=A（跳跃/确认）,y=Y,x=X,lstick=左摇杆按下 (L3),rstick=右摇杆按下 (R3),zl=ZL 扳机,zr=ZR 扳机	none	always	Controls	左背键
 DM_PAD_GR	choice	none=无,b=B（冲刺/取消）,a=A（跳跃/确认）,y=Y,x=X,lstick=左摇杆按下 (L3),rstick=右摇杆按下 (R3),zl=ZL 扳机,zr=ZR 扳机	none	always	Controls	右背键
-DM_SW2_DEADZONE	range	0:120:5	40	always	Controls	Switch 2 摇杆死区	Switch 2 手柄摇杆中心的原始计数死区
-DM_SW2_MOTION	toggle	-	0	always	Controls	Switch 2 体感	Switch 2 手柄（Pro 2 / Joy-Con 2）的六轴陀螺仪+加速度计输入（实验性）
-DM_SW2_RUMBLE	toggle	-	1	always	Controls	Switch 2 震动	Switch 2 Pro Controller 的 HD 震动
-DM_PRO_AS_JOY	choice	off=关,left=左 Joy-Con,right=右 Joy-Con	off	always	Controls	Pro 手柄伪装横持 Joy-Con	普通 iOS 手柄（Pro Controller 2、Backbone 等）也能当一个横持 Joy-Con 玩需要它的游戏（空前盛会）。手柄自身体感有效时驱动 Joy-Con 的传感器，否则用手机陀螺仪兜底。
-DM_SW2_GC_TRIGGER	range	0:255:16	64	always	Controls	GameCube 扳机	NSO GameCube 手柄的模拟扳机按到多深算按下的行程（报告计数）
 DM_RUMBLE	toggle	-	1	always	Controls	游戏震动		level=basic
 DM_RUMBLE_GAIN	range	0:16:0.5	1.0	always	Controls	震动强度		needs=DM_RUMBLE=1
 DM_STICK_DEADZONE_L	choice	default=默认,0=关,5=5%,10=10%,15=15%,20=20%,25=25%,30=30%,40=40%,50=50%	default	always	Controls	左摇杆死区	漂移/磨损摇杆的径向死区（% 行程）	
 DM_STICK_DEADZONE_R	choice	default=默认,0=关,5=5%,10=10%,15=15%,20=20%,25=25%,30=30%,40=40%,50=50%	default	always	Controls	右摇杆死区	漂移/磨损摇杆的径向死区（% 行程）	
 DM_RUMBLE_MIN	range	0:0.9:0.05	0	always	Controls	震动下限
 DM_PAD_PRESS_TO_JOIN	toggle	-	0	always	Controls	按按键加入
-DM_SW2	toggle	-	0	always	Controls	Switch 2 手柄	蓝牙游玩 Joy-Con 2 和 Pro Controller 2：游戏中长按一只手柄的 Sync 键配对（iPhone/iPad 每次启动后都要按一次）。系统会请求一次蓝牙权限。
-DM_SW2_GL_1	choice	-=关,A=A,B=B,X=X,Y=Y,L=L,R=R,ZL=ZL,ZR=ZR,PLUS=+键,MINUS=-键,LS=左摇杆(按),RS=右摇杆(按),LEFT=十字键左,UP=十字键上,RIGHT=十字键右,DOWN=十字键下	-	always	Controls	左背键 1	把 Switch 2 Pro Controller 的一个背键映射到这个按键；一个背键同时按下它所有非关的槽位。	level=basic;ingame=1
-DM_SW2_GR_1	choice	-=关,A=A,B=B,X=X,Y=Y,L=L,R=R,ZL=ZL,ZR=ZR,PLUS=+键,MINUS=-键,LS=左摇杆(按),RS=右摇杆(按),LEFT=十字键左,UP=十字键上,RIGHT=十字键右,DOWN=十字键下	-	always	Controls	右背键 1	把 Switch 2 Pro Controller 的一个背键映射到这个按键；一个背键同时按下它所有非关的槽位。	level=basic;ingame=1
+DM_SW2	toggle	-	0	always	Pro Controller 2	Switch 2 手柄	蓝牙游玩 Joy-Con 2 和 Pro Controller 2：游戏中长按一只手柄的 Sync 键配对（iPhone/iPad 每次启动后都要按一次）。系统会请求一次蓝牙权限。
+DM_SW2_MOTION	toggle	-	0	always	Pro Controller 2	Switch 2 体感	Switch 2 手柄（Pro 2 / Joy-Con 2）的六轴陀螺仪+加速度计输入（实验性）
+DM_SW2_RUMBLE	toggle	-	1	always	Pro Controller 2	Switch 2 震动	Switch 2 Pro Controller 的 HD 震动
+DM_SW2_DEADZONE	range	0:120:5	40	always	Pro Controller 2	Switch 2 摇杆死区	Switch 2 手柄摇杆中心的原始计数死区
+DM_SW2_GC_TRIGGER	range	0:255:16	64	always	Pro Controller 2	GameCube 扳机	NSO GameCube 手柄的模拟扳机按到多深算按下的行程（报告计数）
+DM_SW2_GL_1	choice	-=关,A=A,B=B,X=X,Y=Y,L=L,R=R,ZL=ZL,ZR=ZR,PLUS=+键,MINUS=-键,LS=左摇杆(按),RS=右摇杆(按),LEFT=十字键左,UP=十字键上,RIGHT=十字键右,DOWN=十字键下	-	always	Pro Controller 2	左背键 1	把 Switch 2 Pro Controller 的一个背键映射到这个按键；一个背键同时按下它所有非关的槽位。	level=basic;ingame=1
+DM_SW2_GR_1	choice	-=关,A=A,B=B,X=X,Y=Y,L=L,R=R,ZL=ZL,ZR=ZR,PLUS=+键,MINUS=-键,LS=左摇杆(按),RS=右摇杆(按),LEFT=十字键左,UP=十字键上,RIGHT=十字键右,DOWN=十字键下	-	always	Pro Controller 2	右背键 1	把 Switch 2 Pro Controller 的一个背键映射到这个按键；一个背键同时按下它所有非关的槽位。	level=basic;ingame=1
+DM_PRO_AS_JOY	choice	off=关,left=左 Joy-Con,right=右 Joy-Con	off	always	Pro Controller 2	Pro 手柄伪装横持 Joy-Con	普通 iOS 手柄（Pro Controller 2、Backbone 等）也能当一个横持 Joy-Con 玩需要它的游戏（空前盛会）。手柄自身体感有效时驱动 Joy-Con 的传感器，否则用手机陀螺仪兜底。
 DM_SCREEN_ASPECT	choice	auto=跟随屏幕?platform:ios,1.6=MacBook (16:10)?platform:mac,1.43=iPhone 双屏 (1.43:1),0=16:9 (Switch)	auto|0	fixups:SCREEN_ASPECT	Game	画面宽高比	越高的形状渲染像素越多，GPU 时间和发热越大。
 DM_PRESENT_SNAP	toggle	-	DM_GAME_PRESENT_SNAP	gfxapi:nvn	Performance	帧缓冲	最多多出一帧显示延迟。
 DM_PSO_MTL4	toggle	-	DM_GAME_PSO_MTL4|1	gfxapi:nvn	Performance	Metal 4 管线	保留管线归档；占用更多内存。

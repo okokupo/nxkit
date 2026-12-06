@@ -23,13 +23,16 @@ private func gameMenuItems() -> [UIMenuElement] {
     var items: [UIMenuElement] = []
     var placed = false
     if let m = gameMenuModel {
+        // Pro 2 group: the settings screen groups the Switch 2 / Pro 2 rows in their own block (Pro Controller 2); in the menu the two combo rows (a back button's key sequence) open that block,
+        // and 按键布局 stays the first row of the general Controls block, as in run20. A list without that block (an older app's) keeps run20's order: layout, combos, pad rows
+        let pro2First: String? = m.sections.first { isPro2(m, $0) }
         for section in m.sections {
-            let controls = isControls(m, section)
+            let controls = isControls(m, section), pro2 = (section == pro2First)
             // run20: the Controls block takes 按键布局 back as its first row (the block is found by isControls, by what it holds), and the two combo rows stand right after it: r19 put its
             // combos row in before the paddle rows, at the end of a block that is long on iOS 26 — whether the system cuts a long inline block short is unverified, the top is the sure place
             var rows: [UIMenuElement] = []
-            if controls && !placed { rows = [layout]; rows += comboEntryRows(m) }
-            if controls { placed = true }
+            if controls && !placed { rows = [layout]; if pro2First == nil { rows += comboEntryRows(m) }; placed = true }
+            if pro2 { rows += comboEntryRows(m) }
             for s in m.rowsInGame(in: section) where (s.kind == "choice" || s.kind == "toggle" || s.kind == "value") && dm_setting_live(s.env, nil) {
                 rows.append(gameMenuRow(m, s))   // the paddle rows stay in the flat list: as a 背键 submenu they were three levels deep (a choice row is itself a submenu), one past what the system menu keeps (Bug 4); run13's flat rows are the shape that showed
             }
@@ -47,6 +50,11 @@ private func gameMenuItems() -> [UIMenuElement] {
 private func isControls(_ m: LauncherModel, _ section: String) -> Bool {
     if section == "Controls" || section == "控制" { return true }
     return m.rowsInGame(in: section).contains { $0.env.hasPrefix("DM_PAD_") || $0.env.hasPrefix("DM_SW2_") }
+}
+// Pro 2 group: the Pro Controller 2 block — by its title (either spelling: the kit's merge translates the section names) or by a Switch 2 row in it
+private func isPro2(_ m: LauncherModel, _ section: String) -> Bool {
+    if section == "Pro Controller 2" || section == "Pro 手柄 2" { return true }
+    return m.rowsInGame(in: section).contains { $0.env.hasPrefix("DM_SW2_") || $0.env == "DM_PRO_AS_JOY" }
 }
 
 private func gameMenuRow(_ m: LauncherModel, _ s: Setting) -> UIMenuElement {
