@@ -667,13 +667,13 @@ class SplitShaders(Base):
 
     def test_extraction_settings_and_auxiliary_modules_reextract(self):
         g = self.own(); self.go(g)
-        for i, (key, value) in enumerate((('shader_groups', 'foo=bar'), ('shader_note', 'Other sources'), ('shader_key_skip', '0x770+0x78'), ('modules', 'main sdk')), 2):
+        for i, (key, value) in enumerate((('shader_groups', 'foo=bar'), ('shader_note', 'Other sources'), ('shader_key_skip', '0x770+0x78'), ('shader_raw_fallbacks', 'on'), ('modules', 'main sdk')), 2):
             g = nsp.set_keys(g, {key: (value, '')}, 'Extraction setting')
             self.go(g); self.assertEqual(self.splits, i)
         nso(self.ex / 'ExeFS/sdk', BID)
-        self.go(g); self.assertEqual(self.splits, 6)
-        nso(self.ex / 'ExeFS/sdk', BID2)
         self.go(g); self.assertEqual(self.splits, 7)
+        nso(self.ex / 'ExeFS/sdk', BID2)
+        self.go(g); self.assertEqual(self.splits, 8)
 
     def test_capture_overrides_are_inputs(self):
         g = self.own()

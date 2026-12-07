@@ -14,6 +14,8 @@ The Mac development build played through the opening on December 2, 2026 (Apple 
 
 The Mac development split found 15,958 distinct shaders (4,447 vertex, 11,494 pixel, 17 compute). The baseline split found 112 from `main` and the NROs, and the game presented a black picture. All eight additional keys from the baseline boot came from Tiger shader libraries.
 
+The split of this branch finds them all with `shader_raw_fallbacks on` ([`game.tsv`](game.tsv)): 100 control sections that Foundation keeps loose in `main` (`main+0xfac328` to `+0x1002690`), each right after its code area and 29 at unaligned addresses, which the reference-based rules leave out. Two of them hold one vertex shader, so they are 99 of the 15,958.
+
 ## Frame rate and audio
 
 **Current: 60 fps by default.** The game requests two 60 Hz ticks per frame in gameplay. `present_interval display` uses the host's presentation pacing, and `fps_target 60` sets the cap. The player's **Frame rate** setting or `DM_FPS_TARGET=30` selects 30 fps. The settings apply to the game profile and use the existing host path. [Display pacing](../../../docs/reference/frame-rate.md#a-present-interval-that-is-the-games-only-limit-in-display-mode)

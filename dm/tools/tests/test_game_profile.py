@@ -41,6 +41,19 @@ class PsoGPU(unittest.TestCase):
 
 
 
+class ShaderRawFallbacks(unittest.TestCase):
+    def test_on_and_off_and_absent(self):
+        for rows in ('', 'shader_raw_fallbacks\toff\n', 'shader_raw_fallbacks\ton\n'):
+            rc, out = header(rows)
+            self.assertEqual((rc, out), (0, ''), rows)
+
+    def test_rejected_values(self):
+        for rows in ('shader_raw_fallbacks\tyes\n', 'shader_raw_fallbacks\ton off\n', 'shader_raw_fallbacks\t1\n'):
+            rc, out = header(rows)
+            self.assertNotEqual(rc, 0, rows)
+            self.assertIn('shader_raw_fallbacks must be on or off:', out, rows)
+
+
 MAP = ('# kind: evidence  Test shaders\n# column 5 records where each key first appears\npackage\tindex\tstage\tdm_ctl_sha16\tsource\n'
        'cs_other.bin\t1\tcompute\tc56db3d5a0f1b5af\t/Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_ndsr.pck#NDSR@0x124900\n'
        'cs_other.bin\t2\tcompute\t7629d857a0a93833\t/Lib/agl/agl_resource.Nin_Ounce_NVN2.debug.sarc.zs/agl_ndsr.pck#NDSR@0xeb4c0\n'

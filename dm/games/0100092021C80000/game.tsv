@@ -24,6 +24,10 @@ sys_resource	0x5000000
 
 # The renderer sets NVN depth to near = 0 when it initializes the device.
 depth_mode	zero
+
+# Foundation keeps 100 shader control sections loose in main (main+0xfac328 to +0x1002690, 29 at unaligned addresses), each right after its code area, and the split's
+# reference-based rules find no code area for any of them: raw_shaders' fallback rules pair them, and the split gains 99 shaders (two of the records hold one vertex shader).
+shader_raw_fallbacks	on
 shader_groups	/movies/=movies /.nrr/=nrr /nro/=nro
 shader_note	Tomb Raider: Definitive Edition shaders
 
