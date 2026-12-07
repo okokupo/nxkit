@@ -1234,6 +1234,7 @@ static void npad_name(int p, char *out, size_t cap) { uint32_t id = dm_player_np
 static const dm_switch2_front g_s2front;
 static int g_s2_off;   // the app is in the background or resigning: no Switch 2 input reaches the game
 static void pads_start(void) {
+    stick_deadzone_env_reset();   // Play applied the settings just now, so the deadzone rows' choices count from here: the cache (stick_deadzone.h) may have been filled before that, in the launcher's phase — a Switch 2 pad connected there decodes its reports (s2pad_read → s2_pad_input) — and nothing dropped it
     const char *e = getenv("DM_PAD_MERGE"); g_merge = e && atoi(e);
     e = getenv("DM_PAD_PRESS_TO_JOIN"); g_press_to_join = !g_merge && e && atoi(e);
     LOG("front end: %s", g_merge ? "every controller is player 1 (DM_PAD_MERGE)" : "each controller is a player of its own, the touch gamepad plays with player 1");
@@ -1247,6 +1248,9 @@ static void pads_start(void) {
     { int dzl = stick_deadzone_env(0), dzr = stick_deadzone_env(1);
       if (dzl >= 0 || dzr >= 0) LOG("front end: controller stick deadzone override: L=%d%% R=%d%% (-1 keeps backend default)", dzl, dzr); }
     dm_switch2_ensure_started();
+    // The transport may have started at the launcher's appear (dm_switch2_ensure_started), before Play applied the settings: dm_switch2_start then read DM_SW2_MOTION from an
+    // environment without the row's choice (on, whatever the Switch 2 motion row says), and nothing re-reads it before the in-game menu's toggle. The row's choice, by that toggle's call
+    { const char *sw2 = getenv("DM_SW2"); if (sw2 && atoi(sw2)) { const char *me = getenv("DM_SW2_MOTION"); dm_switch2_motion_live(!me || atoi(me)); } }
     // run22: a pad that connected while the launcher was up (the transport scans from there) took its player before the game's haptics existed, and the rumble sink its attach
     // asked for was dropped (haptics_apple.m: no queue yet): attached now that they are started (startGame: dm_haptics_apple_init, then this view). Chen, 2026-12-06: a Pro
     // Controller 2 connected on the launcher's page gave no rumble in the game, one connected in the game did (s2_sink_again: every pad that holds a player, none merged)
@@ -1256,6 +1260,9 @@ static void pads_start(void) {
 }
 // Starts the Switch 2 BLE transport once (the launcher calls it at appear, so a pad is pairable before the game starts; pads_start reuses this at game time).
 // The toggle gate must come BEFORE latching: at launcher appear DM_SW2 is not setenv'd yet (apply runs at Play), so an unconditional latch here would dead-lock the game-time start.
+void dm_pad_deadzone_refresh(void) {   // the in-game menu's deadzone rows (front_ios.m dm_setting_live). The cache is this file's: stick_deadzone.h is static inline, so every file that includes it has a cache of its own and a reset from front_ios.m dropped nothing. The deadzones are read here, on the GameController path (pad_report, the pair) and the Switch 2 path (s2pad_read → s2_pad_input)
+    stick_deadzone_env_reset();
+}
 void dm_switch2_ensure_started(void) {
     static BOOL once = NO;
     if (once) return;

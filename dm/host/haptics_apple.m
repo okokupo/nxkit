@@ -806,6 +806,7 @@ static void apply(dm_haptic_state s) {
         if (s.epoch != dm_haptics_epoch(s.player)) return;
         if (bleSink[s.player]) { bleSink[s.player](&s); return; }   // a non-GameController controller owns this player
         if (sinks[s.player]) { sink_apply(s); return; }   // the player is in range, as channels[] below assumes (hle_haptics.c)
+        env_refresh();   // the engines' route takes the launcher's sliders and the in-game menu's rows at once as well (front_ios.m dm_setting_live reports DM_RUMBLE_GAIN, DM_RUMBLE_MIN and DM_RUMBLE live): gain and rumble_min were read once, at init — which the test page's first tap runs before Play applies the settings
         NSArray<DmRumbleChannel *> *out = channels[s.player];
 #if !TARGET_OS_IPHONE
         if ([out.firstObject isKindOfClass:DmDs4Channel.class]) { ds4_apply(s); return; }
@@ -893,6 +894,11 @@ void dm_haptics_apple_set_sink(int p, void (*sink)(const dm_haptic_state *)) {
     // run22: said, not dropped in silence -- a Switch 2 pad connected on the iOS launcher's page asked for its sink here (DmGamepad.m s2pad_attach) and never buzzed in the
     // game; the front end attaches it again when the game starts the haptics (pads_start, s2_sink_again)
     if (!queue) { if (sink) fprintf(stderr, "haptics: player %d's rumble sink was asked for before the haptics started: not set until the game starts\n", p + 1); return; }
+    // A caller already on the rumble queue (a block of the test page, 2026-12-07) must not dispatch_sync onto it: libdispatch ends the app for that (sig 5, a Pro Controller 2
+    // connected on the launcher's page). The work runs inline then, and without routeLock: a thread holding it is in dispatch_sync onto this queue, waiting for this block
+    if (dispatch_get_specific(&queue)) {
+        dm_haptics_route(p, 0); sink_silence(p); sinks[p] = sink; configure(p, controllers[p]); return;
+    }
     pthread_mutex_lock(&routeLock);
     dm_haptics_route(p, 0);   // invalidate queued work before changing the output
     dispatch_sync(queue, ^{ sink_silence(p); sinks[p] = sink; configure(p, controllers[p]); });
@@ -966,11 +972,20 @@ static void test_step(int p) {   // on the rumble queue: one snapshot now, the n
     apply(s);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), queue, ^{ test_step(p); });
 }
+// The caller's thread, before the pulse's work is queued (the test page's buttons run on the main thread). dm_switch2_rumble_sink_attach ends in dm_haptics_apple_set_sink,
+// a dispatch_sync onto the rumble queue: from a block already on that queue it ended the app (libdispatch, sig 5: Chen's phone, 2026-12-07, a Pro Controller 2 connected on
+// the launcher's page, the hold-to-rumble button). sinks[] is the queue's, so its test is a sync read; the attach belongs on the main thread too, where the transport keeps
+// its session list (CBCentralManager on the main queue)
+static void test_attach(int p) {
+    __block BOOL attached = YES;
+    dispatch_sync(queue, ^{ attached = sinks[p] != NULL; });
+    if (!attached) dm_switch2_rumble_sink_attach(p);
+}
 void dm_haptics_apple_test(int p, float lo, float hi, int ms) {   // one pulse, ms long
     dm_haptics_apple_init();   // the launcher's test page can call this before the game ever ran: init is dispatch_once, so this is free and keeps queue from being nil (the nil dispatch_async crashed the first jamboree build, 2026-12-02)
     if (p < 0 || p >= DM_PLAYERS) return;
+    test_attach(p);   // the test page runs before the game's pad pipeline: a connected Switch 2 controller gets its sink here, once
     dispatch_async(queue, ^{
-        if (!sinks[p]) dm_switch2_rumble_sink_attach(p);   // the test page runs before the game's pad pipeline: a connected Switch 2 controller gets its sink here, once
         testr[p].on = 1; testr[p].gen++; testr[p].v = (dm_vibration){ lo, 0.25f, hi, 0.75f };
         test_step(p);
         unsigned g = testr[p].gen;
@@ -982,8 +997,8 @@ void dm_haptics_apple_test(int p, float lo, float hi, int ms) {   // one pulse, 
 void dm_haptics_apple_test_hold(int p, int on, float lo, float hi) {   // hold-to-rumble; the release calls it with on = 0
     dm_haptics_apple_init();   // same launcher-context guard as above
     if (p < 0 || p >= DM_PLAYERS) return;
+    if (on) test_attach(p);   // same early attach for the hold-to-rumble button (the release needs no route)
     dispatch_async(queue, ^{
-        if (!sinks[p]) dm_switch2_rumble_sink_attach(p);   // same early attach for the hold-to-rumble button
         if (on) { testr[p].on = 1; testr[p].gen++; testr[p].v = (dm_vibration){ lo, 0.25f, hi, 0.75f }; test_step(p); }
         else if (testr[p].on) test_stop(p);
     });

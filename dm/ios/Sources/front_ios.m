@@ -387,7 +387,7 @@ bool dm_setting_live(const char *env, const char *value) {
         return true;
     }
     if (!strcmp(env, "DM_RUMBLE_GAIN") || !strcmp(env, "DM_RUMBLE_MIN")) return true;   // run19: live — haptics_apple re-reads them per rumble command
-    if (!strcmp(env, "DM_STICK_DEADZONE_L") || !strcmp(env, "DM_STICK_DEADZONE_R")) return true;   // run19: live — stick_deadzone.h reads them per input event
+    if (!strcmp(env, "DM_STICK_DEADZONE_L") || !strcmp(env, "DM_STICK_DEADZONE_R")) { if (value) dm_pad_deadzone_refresh(); return true; }   // run19: live — stick_deadzone.h caches each stick's value at its first input event, so the change drops the cache and the next event reads the new one
     if (!strcmp(env, "DM_SW2_MOTION")) { if (value) dm_switch2_motion_live(atoi(value) != 0); return true; }   // run19: the pad's own gyro feeds the seats or steps aside for the phone's
     if (!strncmp(env, "DM_SW2_GL_", 9) || !strncmp(env, "DM_SW2_GR_", 9)) { if (value) dm_switch2_paddle_live(env, value); return true; }   // the Switch 2 back paddles (the NULL query only lists them)
     if (!strncmp(env, "DM_CHEAT_", 9)) {
