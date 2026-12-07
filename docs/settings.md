@@ -5,7 +5,7 @@ The screen before the game starts shows the settings the game supports. A settin
 - [Tested defaults](#tested-defaults)
 - [Game](#game): [Frame rate](#frame-rate), [Frame generation](#frame-generation), [Render scale](#render-scale), [Console mode](#console-mode), [TV resolution](#tv-resolution), [Upscaling](#upscaling), [Game's upscaler](#games-upscaler), [HDR](#hdr), [Texture filtering](#texture-filtering), [Game language](#game-language), [Custom viewport](#custom-viewport), [Rotation](#rotation), [Frame-rate counter](#frame-rate-counter)
 - [Controls](#controls): [Touch feedback](#touch-feedback), [Menu button](#menu-button), [Game rumble](#game-rumble), [Rumble strength](#rumble-strength), [Rumble cutoff](#rumble-cutoff), [Press a button to join](#press-a-button-to-join), [Keyboard mode](#keyboard-mode), [Controllers in the background](#controllers-in-the-background)
-- [Pro Controller 2](#pro-controller-2): [Switch 2 controllers](#switch-2-controllers), [Switch 2 motion](#switch-2-motion), [Left back button 1 / Right back button 1](#left-back-button-1--right-back-button-1), [Pro Controller as a sideways Joy-Con](#pro-controller-as-a-sideways-joy-con)
+- [Pro Controller 2](#pro-controller-2): [Switch 2 controllers](#switch-2-controllers), [Switch 2 motion](#switch-2-motion), [Left back button 1 / Right back button 1](#left-back-button-1--right-back-button-1), [Controller as a sideways Joy-Con](#controller-as-a-sideways-joy-con)
 - [Performance](#performance): [Frame buffering](#frame-buffering), [Metal 4 pipelines](#metal-4-pipelines), [Pipeline prebuild](#pipeline-prebuild), [Encode thread](#encode-thread), [Hold frames when late](#hold-frames-when-late), [Performance HUD](#performance-hud), [Reset to tested defaults](#reset-to-tested-defaults)
 - [The Mac settings window](#the-mac-settings-window): [Display mode](#display-mode), [Pause when the game window loses focus](#pause-when-the-game-window-loses-focus)
 - [In-game menu](#in-game-menu)
@@ -194,7 +194,7 @@ Off by default. On, a connected Switch 2 controller's gyroscope and acceleromete
 
 Which button the Pro Controller 2's left / right back button (GL / GR) triggers. One back button presses all its slots that are not Off.
 
-### Pro Controller as a sideways Joy-Con
+### Controller as a sideways Joy-Con
 
 Off by default. On (Left or Right), an ordinary iOS controller (Pro Controller 2, Backbone, …) plays as a sideways Joy-Con, for games that need one (Super Mario Party Jamboree). When the controller's own motion works it drives the Joy-Con's sensors; otherwise the phone's gyroscope stands in. Either way the motion goes in turned a quarter turn into the sideways Joy-Con's own frame, the frame a real one reports in.
 

@@ -51,7 +51,7 @@ DM_SW2	toggle	-	0	always	Pro Controller 2	Switch 2 手柄	蓝牙游玩 Joy-Con 2
 DM_SW2_MOTION	toggle	-	0	always	Pro Controller 2	Switch 2 体感	Switch 2 手柄（Pro 2 / Joy-Con 2）的六轴陀螺仪+加速度计输入（实验性）
 DM_SW2_GL_1	choice	-=关,A=A,B=B,X=X,Y=Y,L=L,R=R,ZL=ZL,ZR=ZR,PLUS=+键,MINUS=-键,LS=左摇杆(按),RS=右摇杆(按),LEFT=十字键左,UP=十字键上,RIGHT=十字键右,DOWN=十字键下	-	always	Pro Controller 2	左背键单键设置	把 Switch 2 Pro Controller 的一个背键映射到这个按键；一个背键同时按下它所有非关的槽位。	level=basic;ingame=1
 DM_SW2_GR_1	choice	-=关,A=A,B=B,X=X,Y=Y,L=L,R=R,ZL=ZL,ZR=ZR,PLUS=+键,MINUS=-键,LS=左摇杆(按),RS=右摇杆(按),LEFT=十字键左,UP=十字键上,RIGHT=十字键右,DOWN=十字键下	-	always	Pro Controller 2	右背键单键设置	把 Switch 2 Pro Controller 的一个背键映射到这个按键；一个背键同时按下它所有非关的槽位。	level=basic;ingame=1
-DM_PRO_AS_JOY	choice	off=关,left=左 Joy-Con,right=右 Joy-Con	off	always	Pro Controller 2	Pro 手柄伪装横持 Joy-Con	普通 iOS 手柄（Pro Controller 2、Backbone 等）也能当一个横持 Joy-Con 玩需要它的游戏（空前盛会）。手柄自身体感有效时驱动 Joy-Con 的传感器，否则用手机陀螺仪兜底。
+DM_PRO_AS_JOY	choice	off=关,left=左 Joy-Con,right=右 Joy-Con	off	always	Pro Controller 2	手柄伪装横持 Joy-Con	普通 iOS 手柄（Pro Controller 2、Backbone 等）也能当一个横持 Joy-Con 玩需要它的游戏（空前盛会）。手柄自身体感有效时驱动 Joy-Con 的传感器，否则用手机陀螺仪兜底。
 DM_NETWORK	toggle	lan/off	0	always	Controls	局域网联机	在同一 Wi-Fi 下寻找其他玩家。用网线时请输入对方的地址。打开时系统会请求本地网络权限。如果看不到某个玩家，请添加对方的地址。	level=basic
 DM_MIC	toggle	-	0	mac-mic	Controls	麦克风	让游戏使用你的麦克风。开着它启动时 macOS 会请求访问权限。	level=basic
 DM_MIC_GAIN	range	1:8:0.5	1	mac-mic	Controls	麦克风增益		needs=DM_MIC=1
