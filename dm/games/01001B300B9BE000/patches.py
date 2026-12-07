@@ -129,12 +129,12 @@ PATCH_AREA_CUTS = {
 }
 
 BINDING = [
-    {'what': 'offline-season cuts (13)', 'now': 'build', 'goal': 'game', 'purpose': 'seasons without servers', 'why': 'd3hack parity on 2.7.7'},
-    {'what': 'cheat runtime switches (46 stations; flags host direct-write v6)', 'now': 'build', 'goal': 'game', 'purpose': 'in-game cheat toggles',
-     'why': 'ports the statically verified Route B design (d3_season) into the rewriter pipeline', 'kept': 'flags at 0x1AE42C8 on the dm-reserved extension page 0x1AE4000, between PROT_NONE guards 0x1AE0000/0x1AE8000 (v20g: stray writes fault, not corrupt; loader map_image reserves +0xC000 past x1; table idles read-only, RW only inside dm_d3_flags_write; host direct-write, game-unreachable - v18_position_audit final ruling; v19b/v19c history: bss-tail pages failed on device); high-risk cheats excluded',
+    {'what': 'offline-season cuts (13)', 'now': 'build', 'goal': 'game', 'purpose': 'runtime', 'why': 'seasons without servers: d3hack parity on 2.7.7'},
+    {'what': 'cheat runtime switches (46 stations; flags host direct-write v6)', 'now': 'build', 'goal': 'game', 'purpose': 'runtime',
+     'why': 'in-game cheat toggles: ports the statically verified Route B design (d3_season) into the rewriter pipeline', 'kept': 'flags at 0x1AE42C8 on the dm-reserved extension page 0x1AE4000, between PROT_NONE guards 0x1AE0000/0x1AE8000 (v20g: stray writes fault, not corrupt; loader map_image reserves +0xC000 past x1; table idles read-only, RW only inside dm_d3_flags_write; host direct-write, game-unreachable - v18_position_audit final ruling; v19b/v19c history: bss-tail pages failed on device); high-risk cheats excluded',
      'checked': 'cheats_verify.txt all green; mini-stubs byte-identical to DmIOS.cheats.bin; patch area tail asserted zero'},
-    {'what': 'signin spoof (2 words)', 'now': 'build', 'goal': 'game', 'purpose': 'unlock online-gated seasonal flows offline',
-     'why': 'v6 field test: seasonal hero creation blocked by "not connected to servers"; d3hack applies patch_signin unconditionally',
+    {'what': 'signin spoof (2 words)', 'now': 'build', 'goal': 'game', 'purpose': 'runtime',
+     'why': 'unlock online-gated seasonal flows offline. v6 field test: seasonal hero creation blocked by "not connected to servers"; d3hack applies patch_signin unconditionally',
      'checked': '2.7.7 re-disassembly: 0x56B10 is the per-user profile getter (cmp w0,#3 user-index bound + profile array at 0x114AA30, stride 0x1e98), prologue stp pair matches the d3hack patch site shape'},
 ]
 

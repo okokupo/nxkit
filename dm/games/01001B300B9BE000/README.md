@@ -46,7 +46,7 @@ General tool changes first needed here; each applies to every game:
 
 ## Cheat switches (this fork)
 
-`patches.py` in this folder is the fork's 46-station cheat runtime-switch system for 2.7.7 `main` (45 live stations, hooked from the patch area's tail). Their engine flags are on a host page that `dm_d3_flags_write` (`dm/host/loader.c`) writes at start and on every toggle in the in-game menu; the rows are `settings.tsv`'s `Game` rows with `ingame=1`, shown in the in-game menu only. The switch meanings are in [`docs/env_switches.tsv`](../../../docs/env_switches.tsv).
+`patches.py` in this folder is the fork's 46-station cheat runtime-switch system for 2.7.7 `main` (45 live stations, hooked from the patch area's tail). Their engine flags are on a host page that `dm_d3_flags_write` (`dm/host/loader.c`) writes at start and on every toggle in the in-game menu (this profile's `engine_flags on` key asks for it: `game.py` defines `DM_GAME_ENGINE_FLAGS`, which the loader's two branches test instead of a title ID); the rows are `settings.tsv`'s `Game` rows with `ingame=1`, shown in the in-game menu only. The switch meanings are in [`docs/env_switches.tsv`](../../../docs/env_switches.tsv).
 
 | Switch | In-game row | What it switches on |
 |---|---|---|
