@@ -954,15 +954,8 @@ HLE_FORCE("_ZN2nn2fs18DeleteCacheStorageEi", "fsp-srv; cache storage → deletes
 HLE_FORCE("_ZN2nn2fs17MountCacheStorageEPKc", "fsp-srv; cache storage 0 → host directory (SDK 11 one-argument form, Monster Hunter Rise)", Result, h_fs_MountCache0, const char *name) { return h_fs_MountCache(name, 0); }
 // Stable per-user save paths (account_users.h). Unknown UIDs never fall back to user 1.
 // User 1 syncs account + device save through save.dmsync; users 2..8 sync their account save through save_userN.dmsync.
-// run16: DM_SAVE2 names user 2's save folder (player 2's); unset or empty, user 2 has <DM_SAVE>_user2 like any other slot. Resolved here, once,
-// for every per-user path (mount, read-only mount, size record, store lock), so a uid is one directory whichever way it is mounted
 static int user_save_dir(char *dd, size_t cap, const char *save, int user) {
-    const char *d2 = user == 1 ? getenv("DM_SAVE2") : NULL;   // trailing slashes stripped as dm_account_save_dir strips them
-    if (!d2 || !*d2) return dm_account_save_dir(dd, cap, save, user);
-    size_t n = strlen(d2); while (n > 1 && d2[n - 1] == '/') n--;
-    if (n >= cap) return -1;
-    memcpy(dd, d2, n); dd[n] = 0;
-    return 0;
+    return dm_account_save_dir(dd, cap, save, user);
 }
 // Default fallback when neither an ExtendSaveData record nor control.nacp names a save size:
 // 256 MB data and 16 MB journal (not equal: games such as Little Busters! Converted Edition compute

@@ -53,3 +53,8 @@ depth_mode	zero
 # Track those writes through the existing dirty-page upload path.
 tex_flush_upload	on
 tex_dirty_upload	on
+
+# ---- Engine flags ----
+# the host writes this engine's flag table (the gear menu's cheat and season switches and the runtime season; loader.c dm_d3_flags_write) on a guarded page
+# past the patch area, which the mini-stubs and season stubs of patches.py read. A game without the key has no such table
+engine_flags	on

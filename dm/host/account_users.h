@@ -38,6 +38,7 @@ int dm_account_custom_nickname(int user, char *out, size_t cap);
 int dm_account_parse_user_env(const char *value);
 // Effective preselected user slot (0..DM_USERS-1) from DM_USER, falling back to 0 when unset, invalid, or unregistered.
 int dm_account_preselected_user(void);
-// Per-user committed save directory: slot 0 -> <save>, slot 1..7 -> <save>_user<slot+1> (trailing slashes stripped).
+// Per-user committed save directory: slot 0 -> <save>, slot 1..7 -> <save>_user<slot+1> (trailing slashes stripped); DM_SAVE2, set and non-empty, is slot 1's directory
+// instead. The host and the Mac / iOS launchers all ask it, so a user's directory is named in one place
 // 0 on success, -1 on invalid arguments or buffer overflow.
 int dm_account_save_dir(char *out, size_t cap, const char *save, int user);

@@ -316,8 +316,14 @@ int dm_account_preselected_user(void) {
     return 0;
 }
 
+// run16: DM_SAVE2 names user 2's save folder (player 2's); unset or empty, user 2 has <DM_SAVE>_user2 like any other slot. Resolved here, once, for every per-user
+// path: the host (hle_fs.c: mount, read-only mount, size record, store lock, and the mount-time cloud sync it hands the folder to), the Mac launcher (dm/mac/launcher.c: the
+// cloud sync after the host exits) and the iOS launcher (LauncherUsers.swift: Show Save in Finder) all ask this function, so a uid is one directory whichever way it is asked
 int dm_account_save_dir(char *out, size_t cap, const char *save, int user) {
-    if (!out || !cap || !save || !*save || user < 0 || user >= DM_USERS) return -1;
+    if (!out || !cap || user < 0 || user >= DM_USERS) return -1;
+    const char *save2 = user == 1 ? getenv("DM_SAVE2") : NULL;   // the override wins and is user 2's directory as it is: no _user2 is appended to it
+    if (save2 && *save2) { save = save2; user = 0; }   // its trailing slashes are stripped below, as <save>'s are
+    if (!save || !*save) return -1;
     size_t n = strlen(save); while (n > 1 && save[n - 1] == '/') n--;
     if (!n || n >= cap) return -1;
     memcpy(out, save, n); out[n] = 0;

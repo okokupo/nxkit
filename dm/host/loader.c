@@ -1110,7 +1110,7 @@ static void map_image(module_t *m, const char *dir) {
     if (front) m->patch_len = z1;
     vm_address_t base = 0; uint8_t *slot = jit_slot(m, m->size, pre);
     unsigned long ext = 0;
-#if DM_GAME_PROGRAM_ID == 0x01001B300B9BE000ull
+#ifdef DM_GAME_ENGINE_FLAGS   // the profile's engine_flags key: this game's host writes the engine flag table (game.tsv)
     // v20g: reserve three extra pages past the patch area - PROT_NONE guard, the engine flag table page (0x1AE4000),
     // PROT_NONE guard again (dm_d3_flags_write maps them). The guards make any stray access to the table's
     // neighbourhood fault loudly instead of silently corrupting the switches, and the table page itself idles
@@ -1263,7 +1263,7 @@ static void map_image(module_t *m, const char *dir) {
 static char g_module_dir[1024];   // the folder the modules were loaded from (dm_module_dir)
 const char *dm_module_dir(void) { return g_module_dir; }
 
-#if DM_GAME_PROGRAM_ID == 0x01001B300B9BE000ull
+#ifdef DM_GAME_ENGINE_FLAGS   // the profile's engine_flags key: this game's host writes the engine flag table (game.tsv)
 // v6 (Diablo III 2.7.7): the engine cheat flags and the runtime season, written straight into the flag table
 // (v19b: 0x1AA72C8, see below; v6-v18 lived at bss 0x1A482C8). Up to v5 a patch-area dispatcher read them
 // with getenv on the guest side, but the guest's musl environ is empty (v5diag: six g_getenv NULL) and its 7th

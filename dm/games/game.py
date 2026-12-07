@@ -189,8 +189,8 @@ def header_multi(progs):
         d = {m[1]: m[2] for m in (re.match(r'#define (DM_GAME_\w+) (.*)$', ln) for ln in header_one(g).splitlines()) if m}
         rows.append((n, g, d)); keys += [k for k in d if k not in keys]
     ARR = {'DM_GAME_MODULES': 0, 'DM_GAME_BUILD_MODULES': 2, 'DM_GAME_DISPLAY_VERSIONS': 2}   # brace lists, of strings (their entries in rows of 2 for the two), each padded with NULLs in the table
-    for k in ('DM_GAME_SHARED_FONT_TTF', 'DM_GAME_NVN_API_MAJOR', 'DM_GAME_NVN_API_MINOR'):
-        if k in keys: sys.exit(f'{k}: a key behind this macro (shared_font, device_api) is tested by the preprocessor and cannot differ per program; not supported with programs')
+    for k in ('DM_GAME_SHARED_FONT_TTF', 'DM_GAME_NVN_API_MAJOR', 'DM_GAME_NVN_API_MINOR', 'DM_GAME_ENGINE_FLAGS'):
+        if k in keys: sys.exit(f'{k}: a key behind this macro (shared_font, device_api) is tested by the preprocessor and cannot differ per program (shared_font, device_api, engine_flags); not supported with programs')
     typ = lambda v: 'const char *' if v.startswith('"') else 'uint64_t ' if v.endswith('ull') else 'int '
     fld = lambda k: k[len('DM_GAME_'):].lower()
     # A macro's size in the table: the longest list among the programs
@@ -284,6 +284,8 @@ def header_one(g):
     if pl == 'touch' and om != 'handheld': sys.exit(f'{g.id}: pad_layout touch needs op_mode handheld (the touch screen reaches the game only in handheld mode)')
     pm = g.get('perf_mode', 'follow')   # the performance mode reported (hle_oe.c): follow = the operation mode's (Boost docked, Normal handheld), boost = Boost always
     if pm not in ('follow', 'boost'): sys.exit(f'{g.id}: perf_mode must be follow or boost: {pm}')
+    ef = g.get('engine_flags', 'off')   # the host writes the game engine's flag table (the gear menu's cheat and season switches and the runtime season; loader.c dm_d3_flags_write, on a guarded page past the patch area that the profile's patch-area stubs read): on / off
+    if ef not in ('on', 'off'): sys.exit(f'{g.id}: engine_flags must be on or off: {ef}')
     dmo = g.get('depth_mode', 'gl')   # the NVN depth mode the game sets, for the pipeline archive made offline (dm/gfx/tools/pso_offline.py; the host follows the game at run time): gl / zero
     if dmo not in ('gl', 'zero'): sys.exit(f'{g.id}: depth_mode must be gl or zero: {dmo}')
     api = g.get('device_api', '55.15')   # the NVN API major.minor version nvnDeviceGetInteger reports (hle_nvn.c)
@@ -335,6 +337,7 @@ def header_one(g):
          f'#define DM_GAME_PAD_LAYOUT {("simple", "full", "touch").index(pl)}',
          f'#define DM_GAME_OPMODE {int(om == "console")}',
          f'#define DM_GAME_PERF_BOOST {int(pm == "boost")}',
+         *([f'#define DM_GAME_ENGINE_FLAGS 1'] if ef == 'on' else []),   # defined only for `on`, tested with #ifdef (loader.c), as DM_GAME_MULTI is: without the key, or `off`, the host writes no flag table
          f'#define DM_GAME_TEX_FLUSH_UPLOAD {int(tfu == "on")}',
          f'#define DM_GAME_TEX_COPY_STAGING_BUILD "{sc[1] if sc else ""}"',
          f'#define DM_GAME_TEX_COPY_STAGING_PC {sc[2] if sc else 0}',

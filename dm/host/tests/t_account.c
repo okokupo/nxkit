@@ -327,6 +327,22 @@ int main(int argc, char **argv) {
         assert(front_user_default_index(single_open, 1, 1) == 1 && front_user_default_index(single_open, 1, 0) == 0);
         assert(front_user_default_index(all_open, 2, 1) == 2 && front_user_default_index(all_open, 2, 0) == 0);
     }
-    puts("t_account: OK (selection, sessions, concurrent closes, fresh-process persistence)");
+    // DM_SAVE2, set and non-empty, is user 2's save directory itself (player 2's folder, outside <DM_SAVE>_user2): the host's mounts and size record, the Mac
+    // launcher's cloud sync and the iOS launcher's Show Save in Finder all ask dm_account_save_dir, so they name the same folder; unset or empty, user 2 has
+    // <DM_SAVE>_user2 like every other slot, and no other user looks at it
+    {
+        char dir2[1024], want2[1100]; const char *save2 = "/tmp/t_account-player2";
+        unsetenv("DM_SAVE2");
+        snprintf(want2, sizeof want2, "%s_user2", save);
+        assert(!dm_account_save_dir(dir2, sizeof dir2, save, 1) && !strcmp(dir2, want2));
+        setenv("DM_SAVE2", "", 1); assert(!dm_account_save_dir(dir2, sizeof dir2, save, 1) && !strcmp(dir2, want2));
+        setenv("DM_SAVE2", "/tmp/t_account-player2///", 1);
+        assert(!dm_account_save_dir(dir2, sizeof dir2, save, 1) && !strcmp(dir2, save2)); // the directory itself: nothing appended, trailing slashes off
+        assert(!dm_account_save_dir(dir2, sizeof dir2, save, 0) && !strcmp(dir2, save));
+        snprintf(want2, sizeof want2, "%s_user3", save);
+        assert(!dm_account_save_dir(dir2, sizeof dir2, save, 2) && !strcmp(dir2, want2));
+        unsetenv("DM_SAVE2");
+    }
+    puts("t_account: OK (selection, sessions, concurrent closes, fresh-process persistence, DM_SAVE2)");
     return 0;
 }
