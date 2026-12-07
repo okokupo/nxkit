@@ -240,7 +240,7 @@ def prepare(repo, commit, nsp_dir, keys, kit_zip, package=None, app_name=None, l
     B.PROG.end()
     dirs = {}
     for v in versions:
-        dirs[v] = (B.extract_dump(ex, v, (lambda b, u: u or b)(*picks[v]), app) if dump else B.extract(nx, keys, ex, v, *picks[v], None, logs, g, app))
+        dirs[v] = (B.extract_dump(ex, v, (lambda b, u: u or b)(*picks[v]), app) if dump else B.extract(nx, keys, ex, v, *picks[v], logs, app, repo))   # a9daba5c: extract(nx, keys, ex, name, base, upd, logs, app, repo): no cmp_dir / g; the repo last
         u = picks[v][1]   # nxkit-d3 rolling cleanup: this version's update package is consumed by its own extract; the base is shared and freed after the loop
         if u and u.resolve().parent == (nsp_local / 'nsp'): B.say(f'extract done with {u.name}, freeing it'); u.unlink()
     for p in [fam['base']]:   # nxkit-d3 rolling cleanup: the base package is fully consumed by the extracts above
@@ -282,18 +282,26 @@ def prepare(repo, commit, nsp_dir, keys, kit_zip, package=None, app_name=None, l
     patched = work / f'patched_{pkg_ver}'
     g = B.rewrite(py, repo, game / 'ExeFS', patched, env, logs, g, provisional) or g
     B.chain_header(py, repo, env, logs)
-    if derived:
-        B.provisional_prep(py, repo, env, logs, g)
-        g = B.refine_after_rewrite(g, game, patched)
+    if derived: B.provisional_prep(py, repo, env, logs, g)   # a9daba5c (upstream 6db3546b) has no refine_after_rewrite: the host charges the used memory it reports (hle_svc.c used_beside_heap); the profile keeps its mem_used
+    shader_profile = False   # a registered profile without committed shader tables: the split writes them into a shader-only working profile (as nxnative's main()), which the kit carries like a derived one
     if gfx == 'nvn':
-        B.split_shaders(py, repo, [B.rfs.source(dirs[v]) for v in sv], [dirs[v] / 'ExeFS/main' for v in sv], work / 'shader/pkg', env, logs, g, bool(derived), None)
+        own = bool(provisional or derived)   # as nxnative's main(): the shader tables come from this build's split (provisional / derived); a registered profile's are checked otherwise
+        write_tables = own
+        if not own and not g.table('shader_map.tsv').is_file():
+            pdir = work / 'profile'
+            B.derive_profile(g, pdir / g.id, pkg_ver, game, g.words('modules'), app, shader_only=True)   # derived stays off: the registered build status and the strict unreadable-file checks remain in effect
+            os.environ['DM_GAMES_DIR'] = env['DM_GAMES_DIR'] = games_dir(pdir)
+            os.environ['DM_GAMES_FIRST'] = env['DM_GAMES_FIRST'] = '1'
+            g = gamemod.load(g.id)
+            write_tables = shader_profile = True
+        B.split_shaders(py, repo, [B.rfs.source(dirs[v]) for v in sv], [dirs[v] / 'ExeFS/main' for v in sv], work / 'shader/pkg', env, logs, g, own, None, write_tables=write_tables)
     icon = next((d / 'icon.jpg' for d in (game, base) if (d / 'icon.jpg').exists()), None)
 
     # The kit: what the Mac steps read, without the game files
     B.PROG.stage('build kit')
     kit = work / 'kit'; B.rmtree(kit); kit.mkdir()
     shutil.copytree(patched, kit / 'patched')
-    if derived: shutil.copytree(g.dir, kit / 'profile' / g.id)
+    if derived or shader_profile: shutil.copytree(g.dir, kit / 'profile' / g.id)
     (kit / 'game/RomFS').mkdir(parents=True)
     for n in ('control.nacp',):
         if (game / n).exists(): shutil.copyfile(game / n, kit / 'game' / n)
@@ -311,7 +319,8 @@ def prepare(repo, commit, nsp_dir, keys, kit_zip, package=None, app_name=None, l
         d = kit / 'game/RomFS' / p.relative_to(romfs); d.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(p, d)
     if gfx == 'nvn': shutil.copytree(work / 'shader/pkg', kit / 'shader/pkg')
     meta = dict(nxnative_commit=commit, game=g.id, title=f'{app:016X}', package=pkg_ver, gfx=gfx, derived=bool(derived), app_name=app_name, bundle_id=bundle_id,
-                app_version=app_version or '', language=lang, show_fps=bool(show_fps), icon=bool(icon))
+                app_version=app_version or '', language=lang, show_fps=bool(show_fps), icon=bool(icon),
+                shader_profile=shader_profile)
     (kit / 'meta.json').write_text(json.dumps(meta, indent=1))
     zip_dir(kit, kit_zip)
     B.rmtree(kit)
@@ -391,7 +400,7 @@ def build(repo, kit_dir, out_ipa):
     env = dict(os.environ, PATH=os.pathsep.join(B.TOOL_PATHS + [os.environ.get('PATH', '/usr/bin:/bin')]))
     env.setdefault('USER', getpass.getuser()); env.setdefault('J', str(os.cpu_count() or 8))
     env.update(DM_GAME=meta['game'], DM_ROOT=str(work), WORK=str(work / 'tmp'))
-    if meta['derived']:
+    if meta['derived'] or meta.get('shader_profile'):   # the kit's profile: a derived one, or the shader-only working one of a registered profile without committed tables
         os.environ['DM_GAMES_DIR'] = env['DM_GAMES_DIR'] = str(kit / 'profile')
         os.environ['DM_GAMES_FIRST'] = env['DM_GAMES_FIRST'] = '1'
     g = gamemod.load(meta['game'])
@@ -677,6 +686,7 @@ def rebuild_cmd(a):
     B, gamemod, pg, nacp = load_nxnative(repo)
     if info['derived'] and (work / 'profile' / info['game']).is_dir():
         profile_keys(work / 'profile' / info['game'] / 'game.tsv', info['game'])   # (the game's profile.tsv as it is now, as prepare sets it)
+    if (info['derived'] or info.get('shader_profile')) and (work / 'profile' / info['game']).is_dir():
         os.environ['DM_GAMES_DIR'] = games_dir(work / 'profile'); os.environ['DM_GAMES_FIRST'] = '1'
     g = gamemod.load(info['game'])
     out_dir = home / 'kits'; out_dir.mkdir(parents=True, exist_ok=True)
@@ -684,7 +694,7 @@ def rebuild_cmd(a):
     kit_zip, kit_enc = out_dir / f'{tag}.zip', out_dir / f'{tag}.nxk'
     kit = work / 'kit'; B.rmtree(kit); kit.mkdir()
     shutil.copytree(patched, kit / 'patched')
-    if info['derived']: shutil.copytree(g.dir, kit / 'profile' / g.id)
+    if info['derived'] or info.get('shader_profile'): shutil.copytree(g.dir, kit / 'profile' / g.id)
     marker = kit / 'game/RomFS' / g.get('romfs_marker'); marker.parent.mkdir(parents=True, exist_ok=True); marker.write_text('nxkit stub; the real file is merged on the PC\n')
     shutil.copytree(pkg, kit / 'shader/pkg')
     icon = False
@@ -693,7 +703,7 @@ def rebuild_cmd(a):
         for n in (APP + 'AppIcon76x76@2x~ipad.png', APP + 'AppIcon60x60@2x.png'):
             if n in names: (kit / 'game/icon.jpg').write_bytes(z.read(n)); icon = True; break
     meta = {k: info[k] for k in ('game', 'title', 'package', 'gfx', 'derived', 'app_name', 'bundle_id', 'app_version', 'language', 'show_fps')}
-    meta.update(nxnative_commit=commit, icon=icon)
+    meta.update(nxnative_commit=commit, icon=icon, shader_profile=bool(info.get('shader_profile')))
     (kit / 'meta.json').write_text(json.dumps(meta, indent=1))
     zip_dir(kit, kit_zip); B.rmtree(kit)
     encrypt(kit_zip, kit_enc, cfg['password']); kit_zip.unlink()
