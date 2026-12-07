@@ -1093,6 +1093,61 @@ static void pair_log_report(int p, GCController *c, GCExtendedGamepad *g, uint64
     NSString *now = down.length ? down : nil;   // nothing down: nil
     if (!(now == was_down[p] || (now && was_down[p] && [now isEqualToString:was_down[p]]))) { was_down[p] = now; LOG("controller '%s': player %d: physical buttons down: %s", pad_name(c), p + 1, now ? now.UTF8String : "(none)"); }
 }
+// ---- A lone Joy-Con (read_pad's live-input branch), stage 4a 2026-12-08 ----
+// The keys a lone Joy-Con's side of the Joy layer gets. Its shoulder keys come in as L and R (pad_live_buttons, #2971) and went to the Joy layer as just that, so a game
+// asking for the sideways grip never saw its SL and SR (Baba Is You on a test iPhone: SL and SR did nothing). A lone Joy-Con has no L or R of its own: its two rail keys
+// are SL and SR, so L also goes to this side's SL and R to its SR, as the Pro Controller 2 mirror does it (pro_joy_rail); L and R stay, for a game that reads those. The
+// one Menu key the system gives a lone Joy-Con goes to the key that Joy-Con has: MINUS on a left one, PLUS on a right one (#2971: a left Joy-Con's profile lists Menu, no Options).
+static int g_lone_log = 1;
+static uint64_t lone_joy_buttons(uint64_t m, int side) {
+    if (!side) return ((m & ~(1ull << B_PLUS)) | (m & 1ull << B_PLUS ? 1ull << B_MINUS : 0)) | pro_joy_rail(m, 0);
+    return ((m & ~(1ull << B_MINUS)) | (m & 1ull << B_MINUS ? 1ull << B_PLUS : 0)) | pro_joy_rail(m, 1);
+}
+static const char *lone_bit_name(int b) {   // the name of a bit of the Joy layer's buttons (pair_key_name has the keys; the rail keys are added here)
+    uint64_t bit = 1ull << b;
+    if (bit == DM_BTN_LSL) return "LSL";
+    if (bit == DM_BTN_LSR) return "LSR";
+    if (bit == DM_BTN_RSL) return "RSL";
+    if (bit == DM_BTN_RSR) return "RSR";
+    return pair_key_name(bit);
+}
+// Each key of a lone Joy-Con as it goes down or up (the element it came in on, and what its side of the Joy layer gets or loses with it), the stick's direction as the
+// system reports it, and every physical button of the controller that is down, as the system names it. On unless DM_LONE_LOG=0: which elements carry a lone Joy-Con's
+// SL / SR, and under which names and directions its other keys and stick arrive, has not been read off an iPhone (#2971 lists "Button A/B/X/Y, Home, Menu, the Direction
+// Pad and Left/Right Shoulder"), so a test build's Documents/log.txt carries the answer without any setting
+static void lone_log_report(GCController *c, int p, int side, uint64_t m, float sx, float sy) {
+    static GCController *was_c[DM_PLAYERS]; static uint64_t was_m[DM_PLAYERS]; static NSString *was_down[DM_PLAYERS];
+    static NSArray<NSString *> *names[DM_PLAYERS]; static int was_oct[DM_PLAYERS];
+    if (was_c[p] != c) {   // the controller's first report: what the system gives it
+        was_c[p] = c; was_m[p] = 0; was_down[p] = nil; was_oct[p] = 0;
+        names[p] = [c.physicalInputProfile.buttons.allKeys sortedArrayUsingSelector:@selector(compare:)];
+        NSMutableString *list = [NSMutableString string];
+        for (NSString *n in names[p]) { if (list.length) [list appendString:@", "]; [list appendString:n]; }
+        LOG("controller '%s': player %d: a lone %s Joy-Con (category '%s') is read as: stick = %s; profile buttons: %s", pad_name(c), p + 1, side ? "right" : "left",
+            c.productCategory.UTF8String ?: "?", c.input.dpads[GCInputLeftThumbstick] ? "leftThumbstick" : "directionPad", list.length ? list.UTF8String : "(none)");
+    }
+    uint64_t m0 = was_m[p]; was_m[p] = m;
+    uint64_t cur = lone_joy_buttons(m, side), prev = lone_joy_buttons(m0, side);
+    static const struct { int bit; const char *elem; } keys[] = {
+        {B_A, "buttonX"}, {B_B, "buttonA"}, {B_X, "buttonY"}, {B_Y, "buttonB"}, {B_L, "leftShoulder"}, {B_R, "rightShoulder"},
+        {B_ZL, "leftTrigger"}, {B_ZR, "rightTrigger"}, {B_PLUS, "buttonMenu"}, {B_MINUS, "buttonOptions"}, {B_LS, "leftThumbstickButton"},
+    };
+    for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) if ((m ^ m0) >> keys[i].bit & 1) {
+        int pressed = m >> keys[i].bit & 1;
+        uint64_t diff = pressed ? cur & ~prev : prev & ~cur;   // what the Joy layer gets, or loses, with this change
+        NSMutableString *to = [NSMutableString string];
+        for (int b = 0; b < 32; b++) if (diff >> b & 1) { if (to.length) [to appendString:@" + "]; [to appendFormat:@"%s", lone_bit_name(b)]; }
+        LOG("controller '%s': player %d: %s Joy-Con: element %s goes %s -> its Joy layer %s %s", pad_name(c), p + 1, side ? "right" : "left", keys[i].elem,
+            pressed ? "down" : "up", pressed ? "gets" : "loses", to.length ? to.UTF8String : "nothing");
+    }
+    static const char *oct[9] = {"centred", "right", "up-right", "up", "up-left", "left", "down-left", "down", "down-right"};
+    int o = pair_stick_oct(sx, sy);
+    if (o != was_oct[p]) { was_oct[p] = o; LOG("controller '%s': player %d: %s Joy-Con: stick raw (%.2f, %.2f) -> %s, as the system reports it; the Joy layer gets it as it is", pad_name(c), p + 1, side ? "right" : "left", sx, sy, oct[o]); }
+    NSMutableString *down = [NSMutableString string];
+    for (NSString *n in names[p]) if (c.physicalInputProfile.buttons[n].isPressed) { if (down.length) [down appendString:@", "]; [down appendString:n]; }
+    NSString *now = down.length ? down : nil;   // nothing down: nil
+    if (!(now == was_down[p] || (now && was_down[p] && [now isEqualToString:was_down[p]]))) { was_down[p] = now; LOG("controller '%s': player %d: physical buttons down: %s", pad_name(c), p + 1, now ? now.UTF8String : "(none)"); }
+}
 // One report of the pair: each half to the Joy layer of its player, sticks raw (the Joy layer takes a real Joy-Con's own, as a lone Joy-Con's and a Joy-Con 2's reports do;
 // pad_report keeps the dead zone for the merged state)
 static void pair_report(int p, GCController *c, GCExtendedGamepad *g, uint64_t m) {
@@ -1120,7 +1175,8 @@ static void read_pad(GCController *c) {
         int side = pad_joy_side(c);
         if (side >= 0) {   // the Joy-Con layer: the game's JoyLeft / JoyRight view of this pad (run14)
             int p = g_merge ? 0 : pad_slot_of(&g_slots, (__bridge const void *)c);
-            if (p >= 0) { dm_joy_attach(p, 1u << side); dm_joy_set(p, side, m, axis(stick.xAxis.value), axis(stick.yAxis.value)); atomic_store(&g_joy_seat_side[p], side); }
+            if (p >= 0) { dm_joy_attach(p, 1u << side); dm_joy_set(p, side, lone_joy_buttons(m, side), axis(stick.xAxis.value), axis(stick.yAxis.value)); atomic_store(&g_joy_seat_side[p], side);
+            if (g_lone_log) lone_log_report(c, p, side, m, stick.xAxis.value, stick.yAxis.value); }
         }
         pad_report(c, m, stick.xAxis.value, stick.yAxis.value, 0, 0);
         return;
@@ -1242,6 +1298,8 @@ static void pads_start(void) {
     {   // stage 3e (2026-12-07): a Joy-Con pair is two Joy-Cons of its player as well (pair_report), unless DM_PAD_PAIR_SPLIT=0
         const char *s = getenv("DM_PAD_PAIR_SPLIT"); g_pair_split = !s || atoi(s);
         s = getenv("DM_HID_LOG"); g_pair_log = s && atoi(s);   // DM_HID_LOG=1: each key of the pair as it is fed, and the controller's physical buttons that are down
+        s = getenv("DM_LONE_LOG"); g_lone_log = s ? atoi(s) : 1;   // a lone Joy-Con's keys as they are fed, on unless DM_LONE_LOG=0 (which of its elements are SL / SR is not read off an iPhone yet)
+        if (!g_lone_log) LOG("front end: a lone Joy-Con's keys are not logged (DM_LONE_LOG=0)");
         if (!g_pair_split) LOG("front end: a Joy-Con (L/R) pair is one controller only (DM_PAD_PAIR_SPLIT=0)");
         else if (!g_merge) LOG("front end: a Joy-Con (L/R) pair is also two Joy-Cons of its player: a game may split it into two players, L and R held together join them (DM_PAD_PAIR_SPLIT)");
     }
