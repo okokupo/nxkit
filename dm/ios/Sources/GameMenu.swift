@@ -1,5 +1,5 @@
 // The in-game menu, opened by the gamepad's menu button (DmGamepad.m): the controller layout, then the settings-screen settings the running game takes at once
-// (front_ios.m dm_setting_live), grouped as on the settings screen but without its headings, one row each, so the menu stays short over the game (its text size is fixed: front_ios.m
+// (front_ios.m dm_setting_live), grouped as on the settings screen but without its headings, in the gear menu's own block order (控制, Pro 手柄 2, then the rest: gameMenuItems), one row each, so the menu stays short over the game (its text size is fixed: front_ios.m
 // startGame). A pick is saved as Play saves it (LauncherModel.choose), so the settings screen shows it at the next start; a setting an env file fixes is shown, not changed. Settings
 // that need the next start (language, pipelines, the frame rate and so on), and ranges without live support, stay on the settings screen, which the menu's title points to.
 import SwiftUI
@@ -60,21 +60,34 @@ private func gameMenuItems() -> [UIMenuElement] {
     var items: [UIMenuElement] = []
     var placed = false
     if let m = gameMenuModel {
-        // Pro 2 group: the settings screen groups the Switch 2 / Pro 2 rows in their own block (Pro Controller 2); in the menu the two combo rows (a back button's key sequence) open that block,
-        // and 按键布局 stays the first row of the general Controls block, as in run20. A list without that block (an older app's) keeps run20's order: layout, combos, pad rows
+        // Pro 2 group: the settings screen groups the Switch 2 / Pro 2 rows in their own block (Pro Controller 2); in the menu the two combo rows (a back button's key sequence) stand in that block,
+        // each right after its paddle's single-key row, and 按键布局 stays the first row of the general Controls block, as in run20. A list without that block (an older app's) keeps run20's order:
+        // layout, combos, pad rows
         let pro2First: String? = m.sections.first { isPro2(m, $0) }
-        for section in m.sections {
+        // Block order (2026-12-07, Chen: the gear menu's order looked messy): top down 控制 (the general Controls block, 按键布局 its first row), Pro 手柄 2 (the back paddles), then the
+        // other blocks as the settings list has them (游戏, 性能): what a player reaches for mid-game is on top. The sections are by title (LauncherModel.sections), so a title the list
+        // uses twice is one block: 局域网联机 (控制 in the list, after the Pro 2 rows) is the one Controls block's last row. A Pro 2 block is a Controls block by its rows too
+        // (isControls), so the first line leaves it out
+        var order: [String] = m.sections.filter { isControls(m, $0) && $0 != pro2First }
+        if let p = pro2First { order.append(p) }
+        for section in m.sections where section != pro2First && !isControls(m, section) { order.append(section) }
+        for section in order {
             let controls = isControls(m, section), pro2 = (section == pro2First)
-            // run20: the Controls block takes 按键布局 back as its first row (the block is found by isControls, by what it holds), and the two combo rows stand right after it: r19 put its
+            // run20: the Controls block takes 按键布局 back as its first row (the block is found by isControls, by what it holds), and, in a list without the Pro 2 block, the two combo rows stand right after it: r19 put its
             // combos row in before the paddle rows, at the end of a block that is long on iOS 26 — whether the system cuts a long inline block short is unverified, the top is the sure place
             var rows: [UIMenuElement] = []
             if controls && !placed { rows = [layout]; if pro2First == nil { rows += comboEntryRows(m) }; placed = true }
-            if pro2 { rows += comboEntryRows(m) }
+            // The Pro 2 block's combo rows, left first, each placed right after its paddle's single-key row (DM_SW2_GL_1 / DM_SW2_GR_1) as that comes below; one whose slot row is not in
+            // the block (not live, hidden by needs, or not in this game's settings) goes to the block's end, so no combo row is lost
+            var combos: [Bool] = pro2 ? [false, true] : []
             // run20: a free numeric field (kind "value") is a row of its own (gameMenuRow opens the keypad dialog); a range is the upstream's submenu (gameMenuRange)
             for s in m.rowsInGame(in: section) where dm_setting_live(s.env, nil) {
                 if s.kind == "choice" || s.kind == "toggle" || s.kind == "value" { rows.append(gameMenuRow(m, s)) }   // the paddle rows stay in the flat list: as a 背键 submenu they were three levels deep (a choice row is itself a submenu), one past what the system menu keeps (Bug 4); run13's flat rows are the shape that showed
                 else if let range = gameMenuRange(m, s) { rows.append(range) }
+                let side: Bool? = s.env == comboSlot(false) ? false : (s.env == comboSlot(true) ? true : nil)
+                if let side = side, let i = combos.firstIndex(of: side) { rows.append(comboEntryRow(m, side)); combos.remove(at: i) }
             }
+            for right in combos { rows.append(comboEntryRow(m, right)) }
             if !rows.isEmpty { items.append(UIMenu(options: .displayInline, children: rows)) }   // the block is built here: the menu takes a copy of the array, so a row appended after this line is in no menu (run19 gate caught the old order doing exactly that)
         }
     }
@@ -165,15 +178,18 @@ private func paddleChoices(_ fallback: [[String]]) -> [[String]] {
 
 // ---- 组合键 (run20): one back paddle's sequence of keys ----
 // A paddle's keys fire as one sequence (s2_paddle_keys, switch2_proto.h): the fixed slot DM_SW2_GL_1 (DM_SW2_GR_1), then the combos DM_SW2_GLC_1..8 (DM_SW2_GRC_1..8), each "A,B,X"
-// in order. The gear menu offers it as two flat rows at the top of the Controls block, 左背键组合键设置 / 右背键组合键设置, and each opens the multi-select panel (ComboPickerView): a
+// in order. The gear menu offers it as two flat rows, 左背键组合键设置 / 右背键组合键设置, each right after its paddle's single-key row in the Pro 2 block (at the top of the
+// Controls block in a list without that block), and each opens the multi-select panel (ComboPickerView): a
 // tap on a key not in the sequence adds it at the end, a tap on a chosen key takes it out and the places after it move up. r19's titled row "组合键 ›" and its text-field editor are
 // gone: the row never reached a menu (isControls), and a submenu under a choice row is one level deeper than the system menu keeps on device (Bug 4). comboWrite writes what comboRead reads
-private func comboEntryRows(_ m: LauncherModel) -> [UIMenuElement] {
-    return [UIAction(title: "左背键组合键设置") { _ in presentComboPicker(m, false) },
-            UIAction(title: "右背键组合键设置") { _ in presentComboPicker(m, true) }]
+private func comboEntryRow(_ m: LauncherModel, _ right: Bool) -> UIAction {   // one paddle's combo row; right: the right paddle
+    return UIAction(title: right ? "右背键组合键设置" : "左背键组合键设置") { _ in presentComboPicker(m, right) }
+}
+private func comboEntryRows(_ m: LauncherModel) -> [UIMenuElement] {   // both, left first
+    return [comboEntryRow(m, false), comboEntryRow(m, true)]
 }
 
-private func comboSlot(_ right: Bool) -> String {   // the settings screen's own 背键 1 row: the sequence's first key
+private func comboSlot(_ right: Bool) -> String {   // the settings screen's own back-paddle single-key row: the sequence's first key
     return right ? "DM_SW2_GR_1" : "DM_SW2_GL_1"
 }
 private func comboPrefix(_ right: Bool) -> String {   // the side's combos, _1..8; the two sides differ in the letter (switch2_proto.h s2_paddle_keys)
@@ -211,7 +227,7 @@ private func comboRead(_ m: LauncherModel, _ right: Bool) -> [String] {
     return order
 }
 
-// Written back whole on every tap: the first key is the slot's (the settings screen's 背键 1 row — LauncherModel.choose saves it as Play does and applies it live), the keys after it are
+// Written back whole on every tap: the first key is the slot's (the settings screen's back-paddle single-key row — LauncherModel.choose saves it as Play does and applies it live), the keys after it are
 // the one combo DM_SW2_GLC_1 (GRC_1) in firing order, and the other seven combos are cleared so nothing joins in after them. A slot that cannot be written here (no row for it in this
 // game's settings, or an env file fixes it) is left alone: the whole sequence goes in the combo
 private func comboWrite(_ m: LauncherModel, _ right: Bool, _ keys: [String]) {
