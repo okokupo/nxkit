@@ -2054,6 +2054,9 @@ if FAR:   # patch area before the base: file = text + ro + data (padded to 16K) 
     if BIG_TEXT and len(patch) > FRONT - 0x4000 and 'DM_PATCH_FRONT' not in os.environ:
         need = (len(patch) + 0x4000 + 0xFFFF) & ~0xFFFF
         print(f'{NAME}: patch area of {len(patch):#x} bytes does not fit in {FRONT:#x} before the base; rewriting again with {need:#x}', flush=True)
+        if os.name == 'nt':   # Windows: no exec - the second pass is a child, with the same exit status
+            import subprocess
+            sys.exit(subprocess.run([sys.executable] + sys.argv, env=dict(os.environ, DM_PATCH_FRONT=hex(need))).returncode)
         os.execve(sys.executable, [sys.executable] + sys.argv, dict(os.environ, DM_PATCH_FRONT=hex(need)))
     assert len(patch) <= FRONT - 0x4000, f'patch area of {len(patch):#x} bytes does not fit in the {FRONT:#x} before the base'
     if TWO:

@@ -18,6 +18,7 @@ GRACE = 5.0   # seconds the group has to end after the stopping signal, before S
 DRAIN = 5.0   # seconds members may outlive the direct child's normal exit
 REAP = 2.0    # seconds for the killed members to go (launchd reaps the orphans among them)
 TICK = 0.05   # seconds between looks at the group while waiting for it to end
+WINDOWS = sys.platform == 'win32'   # no process groups, no SIGSTOP / SIGCONT / SIGKILL, and select() takes sockets only: there Group supervises the direct child alone (members, _signal, _lines_windows)
 
 _libproc = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True) if sys.platform == 'darwin' else None
 if _libproc is not None:
@@ -27,6 +28,7 @@ if _libproc is not None:
 
 def members(pgid):
     """[(pid, name)] of the live processes in process group pgid; zombies are not members (they write nothing; the caller or launchd reaps them)"""
+    if WINDOWS: return []   # no groups to list: what the tool started itself is not seen (stop() says so)
     if _libproc is None:   # another system: only whether the group has a member, no names
         try: os.killpg(pgid, 0); return [(pgid, '?')]
         except ProcessLookupError: return []
@@ -50,8 +52,8 @@ class Group:
 
     def __init__(self, cmd, grace=None, drain=None, **popen):   # grace, drain: GRACE and DRAIN when None
         self.grace, self.drain = GRACE if grace is None else grace, DRAIN if drain is None else drain
-        self.paused, self.stragglers, self.done = False, [], False
-        self.p = subprocess.Popen([str(c) for c in cmd], start_new_session=True, **popen)
+        self.paused, self.stragglers, self.done, self._pump, self.said = False, [], False, None, False
+        self.p = subprocess.Popen([str(c) for c in cmd], start_new_session=not WINDOWS, **popen)   # Windows: no sessions (Popen ignores the flag there)
         self.pgid = self.p.pid
 
     def __enter__(self): return self
@@ -61,17 +63,22 @@ class Group:
             if kind is not None: self.stop(signal.SIGINT if issubclass(kind, KeyboardInterrupt) else signal.SIGTERM)
             elif not self.done: self.finish()   # a caller that did not wait: the same end, its stragglers in the list
         finally:
-            if self.p.stdout: self.p.stdout.close()   # after the stop: a member is not cut off by SIGPIPE before its signal
+            if self.p.stdout and not (self._pump and self._pump.is_alive()): self.p.stdout.close()   # Windows: _lines_windows' reader thread holds the pipe until its holder ends   # after the stop: a member is not cut off by SIGPIPE before its signal
         return False
 
     def _signal(self, sig):
+        if WINDOWS:   # the direct child, at once: TerminateProcess has no stopping signal and no grace; what it started itself is out of reach, said once per group
+            if self.p.poll() is None: self.p.kill()
+            if not self.said:
+                self.said = True; sys.stderr.write('[proc_group] Windows has no process groups: the command was ended, what it started itself is not stopped\n'); sys.stderr.flush()
+            return
         if self.p.returncode is not None and not members(self.pgid): return   # its leader reaped and its members gone: the number may be another group's now
         try: os.killpg(self.pgid, sig)
         except (ProcessLookupError, PermissionError): pass   # every member gone, or only zombies left (macOS answers EPERM for those)
 
-    def pause(self): self._signal(signal.SIGSTOP); self.paused = True
+    def pause(self): self._signal(0 if WINDOWS else signal.SIGSTOP); self.paused = True
 
-    def resume(self): self._signal(signal.SIGCONT); self.paused = False
+    def resume(self): self._signal(0 if WINDOWS else signal.SIGCONT); self.paused = False
 
     def _gone(self, secs):   # waits up to secs for the group to end (reaping the direct child on the way); → whether it did
         end = time.monotonic() + secs
@@ -99,6 +106,7 @@ class Group:
         The direct child's exit is seen whether or not output comes; finish() then waits for the rest of the group"""
         out = self.p.stdout
         assert out is not None, 'lines() reads a group started with stdout=PIPE'
+        if WINDOWS: yield from self._lines_windows(); return
         fd = out.fileno()
         dec = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder(locale.getpreferredencoding(False))(errors='replace'), translate=True)
         sel, buf, end, stopped = selectors.DefaultSelector(), '', None, False
@@ -119,6 +127,35 @@ class Group:
                     self.stop(); stopped, end = True, time.monotonic() + REAP   # the pipe closes as they go
         finally:
             sel.close()
+        buf += dec.decode(b'', final=True)
+        if buf: yield buf
+
+    def _lines_windows(self):
+        """lines() on Windows, where select() takes sockets only: a reader thread hands the pipe's chunks over through a queue. The direct child's exit is seen as there, and
+        the drain wait gives what holds the pipe after it its seconds, but a holder can be neither named nor stopped: it is listed unnamed, as a holder outside the group is"""
+        import queue, threading
+        out, fd = self.p.stdout, self.p.stdout.fileno()
+        dec = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder(locale.getpreferredencoding(False))(errors='replace'), translate=True)
+        q, buf, end = queue.Queue(), '', None
+        def pump():   # ends at the output's end; a holder that never lets go leaves it there, a daemon thread beside a closed stage
+            while True:
+                try: data = os.read(fd, 65536)
+                except OSError: data = b''
+                q.put(data)
+                if not data: return
+        self._pump = threading.Thread(target=pump, daemon=True); self._pump.start()
+        while True:
+            try: data = q.get(timeout=TICK)
+            except queue.Empty: data = None
+            if data:
+                buf += dec.decode(data)
+                *done, buf = buf.split('\n')
+                for line in done: yield line + '\n'
+                continue
+            if data == b'': break
+            if end is None and self.p.poll() is not None: end = time.monotonic() + self.drain
+            if end is not None and time.monotonic() >= end:
+                self.stragglers.append((None, 'a process holding the output (on Windows it is neither named nor stopped)')); break
         buf += dec.decode(b'', final=True)
         if buf: yield buf
 
@@ -150,7 +187,7 @@ def stop_all(groups, sig=signal.SIGTERM):
     except BaseException as e: late = e   # a second interrupt or SIGTERM: no more grace
     while True:   # each step can be repeated; an interrupt here only repeats it
         try:
-            for g in alive: g._signal(signal.SIGKILL)
+            for g in alive: g._signal(9 if WINDOWS else signal.SIGKILL)
             for g in groups: g.p.wait()
             end = time.monotonic() + REAP
             while True:

@@ -1138,6 +1138,24 @@ def build_folder(args, nsp_dir, gid):
 SCRATCH_PREFIX = 'nxnative-work-'   # task-owned subdirectories created inside a caller-provided WORK root
 
 
+def _alive(pid):
+    """Whether process pid runs (the pid files of scratch folders name their builders). POSIX: os.kill(pid, 0). Windows: its os.kill ends the process whatever the number given, so
+    OpenProcess and the exit code tell: a pid no process has is gone; one another user's process has (access denied) is taken as alive, as a pid reused since is"""
+    if os.name != 'nt':
+        try: os.kill(pid, 0); return True
+        except ProcessLookupError: return False
+        except OSError: return True
+    import ctypes
+    k = ctypes.WinDLL('kernel32', use_last_error=True)
+    k.OpenProcess.restype = ctypes.c_void_p; k.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    k.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]; k.CloseHandle.argtypes = [ctypes.c_void_p]
+    h = k.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h: return ctypes.get_last_error() != 87   # ERROR_INVALID_PARAMETER: no such process
+    try:
+        code = ctypes.c_ulong(); return not k.GetExitCodeProcess(h, ctypes.byref(code)) or code.value == 259   # STILL_ACTIVE
+    finally: k.CloseHandle(h)
+
+
 def sweep_scratch_work(root):
     """Remove stale task-owned scratch folders left in a caller-provided WORK root by dead builds.
     Only folders named SCRATCH_PREFIX* carrying a regular pid file whose process is gone are removed:
@@ -1151,9 +1169,7 @@ def sweep_scratch_work(root):
         try: pid = int(pid_file.read_text().strip())
         except (OSError, ValueError): continue
         if pid <= 0: continue
-        try: os.kill(pid, 0); continue   # live process (including this one)
-        except ProcessLookupError: pass
-        except OSError: continue
+        if _alive(pid): continue   # live process (including this one)
         try: rmtree(d)
         except OSError: pass
 
@@ -4698,7 +4714,7 @@ class Stopped(BaseException):   # a SIGTERM or SIGHUP, raised by cli's handler: 
 def _sigterm(sig, frame): raise Stopped(sig)
 
 
-STOPS = (signal.SIGTERM, signal.SIGHUP)   # the signals cli turns into Stopped
+STOPS = (signal.SIGTERM, signal.SIGHUP) if hasattr(signal, 'SIGHUP') else (signal.SIGTERM,)   # the signals cli turns into Stopped (Windows has no SIGHUP)
 
 
 def cli(argv):   # returns the exit code: 0 done, 1 error, 130 interrupted, 143 stopped by SIGTERM, 129 by SIGHUP

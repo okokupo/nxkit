@@ -11,8 +11,26 @@
 # It only saves work: a damaged file costs the work it held and is made anew, and a full drive is one [RED] line. An entry is written and read whole, so its file is never seen half written.
 # Names, as in the folder this replaces: metallib/<target>/<digest>[_x].metallib (dmsh_mtlcache.py), shader/<digest>/<mac|ios>/<output>, index/<key>.json, variant/<digest>/<file> (dmsh_build.py).
 # Not part of the translation chain: it decides no output (dmsh_chain.py), like dmsh_mtlcache.py.
-import contextlib, fcntl, hashlib, json, multiprocessing, os, re, shutil, sqlite3, sys, tarfile, threading, time
+import contextlib, hashlib, json, multiprocessing, os, re, shutil, sqlite3, sys, tarfile, threading, time
 from pathlib import Path
+try:
+    import fcntl   # POSIX: flock on the lock files (a build's lease on the cache, the per-game lock of bounded())
+except ImportError:   # Windows: no fcntl. The same calls on msvcrt.locking of the lock file's first byte (the lock files are opened 'a' and never written); a lock flock would wait for is waited for
+    import errno, msvcrt
+    class fcntl:
+        LOCK_SH, LOCK_EX, LOCK_NB, LOCK_UN = 1, 2, 4, 8   # what the calls below pass
+        @staticmethod
+        def flock(f, op):
+            fd = f.fileno(); f.seek(0)
+            if op & fcntl.LOCK_UN: msvcrt.locking(fd, msvcrt.LK_UNLCK, 1); return
+            shared, wait = op & fcntl.LOCK_SH, not op & fcntl.LOCK_NB
+            mode = (msvcrt.LK_RLCK if shared else msvcrt.LK_LOCK) if wait else (msvcrt.LK_NBRLCK if shared else msvcrt.LK_NBLCK)
+            while True:
+                try: msvcrt.locking(fd, mode, 1); return
+                except OSError as e:
+                    if not wait: raise BlockingIOError(e.errno, e.strerror) from None   # the one lock nobody waits for is asked for with LOCK_NB, and its caller reads BlockingIOError as "in use"
+                    if e.errno != errno.EDEADLK: raise   # anything but the refusal after msvcrt's ten tries is not a wait
+                    time.sleep(1)   # LK_LOCK and LK_RLCK give up after ten tries; flock would have kept waiting
 
 _TOOLS = str(Path(__file__).resolve().parent)
 if _TOOLS not in sys.path: sys.path.insert(0, _TOOLS)
