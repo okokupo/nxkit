@@ -92,7 +92,6 @@ static void env_refresh(void) {   // run19 (this branch): re-read per rumble com
     e = getenv("DM_RUMBLE");
     if (e) { static int last = -1; int on = atoi(e) != 0; if (on != last) { dm_haptics_set_enabled(on); last = on; } }   // the run19 gear-menu toggle rides this too (front_ios just setenv's)
 }
-}
 static float controller_level(float x) {
     x = isfinite(x) ? fmaxf(0, fminf(1, x)) : 0;
     return x <= rumble_min ? 0 : (x - rumble_min) / (1 - rumble_min);
