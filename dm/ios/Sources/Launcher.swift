@@ -97,7 +97,7 @@ private struct LauncherView: View {
                 }
             }
         }
-        .sheet(isPresented: $showS2Test) { NavigationStack { Switch2TestView() } }   // attached here, a stable parent: a sheet on the Section's Button lives inside the settings List, whose rows rebuild on every pick - SwiftUI then tears the presented sheet down (the first open closes itself, the second survives once the churn settles)
+        .sheet(isPresented: $showS2Test) { NavigationStack { Switch2TestView(sw2: m.values["DM_SW2"]) } }   // attached here, a stable parent: a sheet on the Section's Button lives inside the settings List, whose rows rebuild on every pick - SwiftUI then tears the presented sheet down (the first open closes itself, the second survives once the churn settles)
         .background(Surface.ground.ignoresSafeArea())
         .preferredColorScheme(.dark)
         // Native fileImporter above the landscape/portrait split: presents UIDocumentPickerViewController directly (not embedded as a child of a SwiftUI sheet host), avoids per-row Section modifiers (LNPANDY/NX2Apple#315), and keeps picker identity across orientation changes (seedds/nxnative#3278).
@@ -144,7 +144,7 @@ private struct LauncherView: View {
             refreshCloudSaves()
             LanPlay.follow(m)
             if let v = m.values["DM_ROTATION"] { dm_rotation_set(v) }
-            dm_switch2_ensure_started()   // scanning runs from the launcher: a pad pairs before the game starts
+            switch2Follow(m.values["DM_SW2"], "the startup screen")   // scanning runs from the launcher: a pad pairs before the game starts
         }
         .onChange(of: m.values["DM_NETWORK"] ?? "") { _, _ in LanPlay.follow(m) }
         .onChange(of: m.values["DM_ROTATION"]) { _, v in if let v { dm_rotation_set(v) } }
@@ -342,10 +342,31 @@ public func dmShowLauncher(_ viewController: UnsafeMutableRawPointer, _ done: @c
 // ---- Switch 2 controller test view (Chen's request 2026-11-12): live button/stick echo without entering the game ----
 // Reads the transport through the flat C snapshot (dm_switch2_test_rows): one card per pad, every
 // raw button bit highlighted while held, the back paddles GL/GR in their own row, sticks as raw counts.
+// The Switch 2 transport follows the startup screen's Switch 2 controllers switch (the row DM_SW2, labelled "Switch 2 手柄") as that screen shows it (LauncherModel values["DM_SW2"]), wherever the screen starts the transport: at its own
+// appear, and at the controller test page's. dm_switch2_ensure_started alone reads the environment's DM_SW2, then the saved choice (UserDefaults "launcher.DM_SW2"): after Reset the switch
+// is off on the screen while both still say on (reset() changes the screen only, so Quit keeps the saved choice), and the test page's appear brought the scan back. The value goes through
+// dm_switch2_live, the call the switch's toggle makes: on starts the transport, off stops it and disconnects every Switch 2 controller. A launcher without the row goes by the environment
+// and the saved choice, as before
+private func switch2Follow(_ shown: String?, _ page: String) {
+    if let v = shown {
+        fputs("launcher: Switch 2 controllers: the scan follows the startup screen's switch, DM_SW2=\(v) shown (\(page))\n", stderr)
+        dm_switch2_live(v)
+    } else {
+        fputs("launcher: Switch 2 controllers: no switch on the startup screen, the environment and the saved choice decide (\(page))\n", stderr)
+        dm_switch2_ensure_started()
+    }
+}
 private struct Switch2TestView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var tick = 0
     @State private var holding = false
+    // The startup screen's Switch 2 controllers switch as it shows it (LauncherModel values["DM_SW2"]); nil in a launcher without that row. The scan follows it (switch2Follow): after
+    // Reset the switch is off there while the environment's DM_SW2 and the saved choice still say on
+    let sw2: String?
+    private var scanning: Bool {
+        if let v = sw2 { return (Int(v) ?? 0) != 0 }   // the switch's values as the transport reads them (atoi)
+        return true   // no row: the environment and the saved choice decide, as before
+    }
     // (label, mask) in reading order; masks from switch2_proto.h, spelled as literals so no C enum import is needed.
     // Model-specific keys (d-pad, C, the rail SL/SR) are added per pad from its caps (s2_caps in switch2_proto.h, via dm_s2_test_row.caps): the grid renders what the pad has, not a fixed one (work order batch 2, 2026-12-02)
     static let baseKeys: [(String, UInt32)] = [
@@ -371,7 +392,7 @@ private struct Switch2TestView: View {
     var body: some View {
         List {
             if pods().isEmpty {
-                Section(footer: Text("启动器已开启扫描。按住 Pro 2 顶部 Sync 键直到灯效扫动；连上后此页实时点亮。")) {
+                Section(footer: Text(scanning ? "启动器已开启扫描。按住 Pro 2 顶部 Sync 键直到灯效扫动；连上后此页实时点亮。" : "启动页的「Switch 2 手柄」开关是关的，启动器没有在扫描。点「完成」回到启动页打开它，再进本页。")) {
                     Text("未检测到 Switch 2 手柄").foregroundStyle(.secondary)
                 }
             }
@@ -423,7 +444,7 @@ private struct Switch2TestView: View {
         }
         .navigationTitle("手柄测试").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } } }
-        .onAppear { dm_switch2_ensure_started() }   // opened before the transport started: start it now
+        .onAppear { switch2Follow(sw2, "the controller test page") }   // the scan follows the switch as the startup screen shows it, not the environment's DM_SW2, which Reset leaves on
         .task {
             while !Task.isCancelled { tick += 1; try? await Task.sleep(for: .milliseconds(100)) }
         }
