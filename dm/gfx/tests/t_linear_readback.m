@@ -86,7 +86,7 @@ static void scaled_copy_case(void) {
     h_nvnCommandBufferAddCommandMemory(&cmd, (const NVNmemoryPool *)&pool, 0, 65536); h_nvnCommandBufferBeginRecording(&cmd);
     NVNcopyRegion sr={0,0,0,320,180,1}, dr={0,0,0,160,90,1};
     h_nvnCommandBufferCopyTextureToTexture(&cmd, (const NVNtexture *)&src, NULL, &sr, &dst, NULL, &dr, NVN_COPY_FLAGS_LINEAR_FILTER_BIT);
-    NVNcommandHandle h=h_nvnCommandBufferEndRecording(&cmd); state_reset(); memset(&R,0,sizeof R); mtl_sub_begin(); mtl_exec((const uint8_t *)h);
+    NVNcommandHandle h=h_nvnCommandBufferEndRecording(&cmd); state_reset(); memset(&R,0,sizeof R); mtl_sub_begin(); mtl_exec(nvn_rec_linear(h, NULL));
     EXPECT("scaled copy committed", 1, mtl_wait(mtl_sub_commit(),5000000000ull)); EXPECT("scaled copy GPU error",0,mtl_last_commit_error());
     h_nvnMemoryPoolInvalidateMappedRange((const NVNmemoryPool *)&pool,65536,640*90); uint8_t *map=(uint8_t *)h_nvnMemoryPoolMap((const NVNmemoryPool *)&pool)+65536;
     static const uint8_t want[]={255,0,0,255}; int bad=0; for(int i=0;i<160*90;i++)bad+=memcmp(map+i*4,want,4)!=0;
@@ -149,11 +149,11 @@ static void unaligned_upload_case(void) {   // a pool made through NVN, so that 
     EXPECT("1: a view on the pool's buffer", 1, t[1] && t[1].buffer && t[1].bufferBytesPerRow == 64);
     EXPECT("2: not a view on the pool's buffer after the read", 1, t[2] && !t[2].buffer);
     for (int i = 3; i < N; i++) EXPECT(i == 3 ? "3: not a view on the pool's buffer" : i == 4 ? "4: not a view on the pool's buffer" : "5: not a view on the pool's buffer", 1, t[i] && !t[i].buffer);
-    EXPECT("0: CPU-written", 1, tex_cpu_written(((const tex_t *)&tex[0])->serial));
-    EXPECT("2: CPU-written", 1, tex_cpu_written(((const tex_t *)&tex[2])->serial));
-    EXPECT("3: CPU-written (the GPU has not written its storage)", 1, tex_cpu_written(((const tex_t *)&tex[3])->serial));
-    EXPECT("4: not CPU-written (the GPU wrote its storage)", 0, tex_cpu_written(((const tex_t *)&tex[4])->serial));
-    EXPECT("5: CPU-written (the GPU has not written its storage)", 1, tex_cpu_written(((const tex_t *)&tex[5])->serial));
+    EXPECT("0: CPU-written", 1, tex_cpu_written((const tex_t *)&tex[0]));
+    EXPECT("2: CPU-written", 1, tex_cpu_written((const tex_t *)&tex[2]));
+    EXPECT("3: CPU-written (the GPU has not written its storage)", 1, tex_cpu_written((const tex_t *)&tex[3]));
+    EXPECT("4: not CPU-written (the GPU wrote its storage)", 0, tex_cpu_written((const tex_t *)&tex[4]));
+    EXPECT("5: CPU-written (the GPU has not written its storage)", 1, tex_cpu_written((const tex_t *)&tex[5]));
     mtl_wait(mtl_sub_commit(), 5000000000ull);
     static const char *const up[N] = {"0: 6 rows uploaded at the storage's stride", "1: 6 rows read as stored", "2: 6 rows uploaded at the storage's stride", "3: 6 rows uploaded at the storage's stride",
                                       "4: 6 rows filled at the storage's stride", "5: 6 rows uploaded at the storage's stride"};
@@ -165,7 +165,7 @@ static void unaligned_upload_case(void) {   // a pool made through NVN, so that 
     NVNcommandBuffer cmd; EXPECT("unaligned case: command buffer init", 1, h_nvnCommandBufferInitialize(&cmd, NULL));
     h_nvnCommandBufferAddCommandMemory(&cmd, (const NVNmemoryPool *)&pool, 0, 65536); h_nvnCommandBufferBeginRecording(&cmd);
     NVNcopyRegion cr = {0, 0, 0, 6, 6, 1}; h_nvnCommandBufferCopyTextureToTexture(&cmd, &tex[1], NULL, &cr, &tex[0], NULL, &cr, 0);
-    NVNcommandHandle h = h_nvnCommandBufferEndRecording(&cmd); state_reset(); memset(&R, 0, sizeof R); mtl_sub_begin(); mtl_exec((const uint8_t *)h);
+    NVNcommandHandle h = h_nvnCommandBufferEndRecording(&cmd); state_reset(); memset(&R, 0, sizeof R); mtl_sub_begin(); mtl_exec(nvn_rec_linear(h, NULL));
     EXPECT("0: the copy from 1 committed", 1, mtl_wait(mtl_sub_commit(), 5000000000ull));
     uint8_t want[24 * 6]; for (int y = 0; y < 6; y++) memcpy(want + y * 24, stored[1] + y * 64, 24);
     read_job after_copy = {&tex[0], want, -1}; read_job_tight(&after_copy);
@@ -185,17 +185,123 @@ static void unaligned_upload_case(void) {   // a pool made through NVN, so that 
     EXPECT("3: uploaded again on the submit thread with the CPU's row", 0, next ? blit_bad(next, want3, 24) : 6);
     mtl_tex_gpu_written((const tex_t *)&tex[3]);
     mtl_sub_begin(); id<MTLTexture> gpu = tex_mtl((const tex_t *)&tex[3]); mtl_wait(mtl_sub_commit(), 5000000000ull);
-    EXPECT("3: not CPU-written after a GPU write into its storage", 0, tex_cpu_written(((const tex_t *)&tex[3])->serial));
+    EXPECT("3: not CPU-written after a GPU write into its storage", 0, tex_cpu_written((const tex_t *)&tex[3]));
     EXPECT("3: the GPU texture keeps its content", 0, gpu ? blit_bad(gpu, want3, 24) : 6);
     EXPECT("3: ReadTexels reads the GPU texture", 0, read_bad(&tex[3], want3, 24));
     h_nvnCommandBufferFinalize(&cmd);
     for (int i = 0; i < N; i++) h_nvnTextureFinalize(&tex[i]);
     h_nvnMemoryPoolFinalize((NVNmemoryPool *)&pool); defer_drain(); munmap(mem, len);
 }
+// IMAGE is a usage permission, not a linear layout. WriteTexels stores a
+// distinct pattern block-linearly; ReadTexels must undo that layout, even when
+// the serial is explicitly CPU-written and no Metal view has been created yet.
+static void nonlinear_image_readback_case(void) {
+    const size_t len = 262144;
+    uint8_t *mem = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    if (mem == MAP_FAILED) abort();
+    memset(mem, 0, len);
+    NVNmemoryPool pool; pool_builder_t pb = {.mem = mem, .size = len, .flags = NVN_MEMORY_POOL_FLAGS_CPU_CACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED};
+    EXPECT("nonlinear image pool init", 1, h_nvnMemoryPoolInitialize(&pool, (const NVNmemoryPoolBuilder *)&pb));
+    NVNtextureBuilder tb; NVNtexture tex;
+    h_nvnTextureBuilderSetDefaults(&tb); h_nvnTextureBuilderSetWidth(&tb, 6); h_nvnTextureBuilderSetHeight(&tb, 6);
+    h_nvnTextureBuilderSetFormat(&tb, NVN_FORMAT_RGBA8); h_nvnTextureBuilderSetFlags(&tb, NVN_TEXTURE_FLAGS_IMAGE);
+    h_nvnTextureBuilderSetStorage(&tb, &pool, 65536);
+    EXPECT("nonlinear image init", 1, h_nvnTextureInitialize(&tex, &tb));
+    uint8_t pattern[24 * 6];
+    for (unsigned i = 0; i < sizeof pattern; i++) pattern[i] = (uint8_t)(i * 17 + 3);
+    NVNcopyRegion region = {0, 0, 0, 6, 6, 1};
+    h_nvnTextureWriteTexels(&tex, NULL, &region, pattern);
+    EXPECT("nonlinear image serial is CPU-written", 1, tex_cpu_written((const tex_t *)&tex));
+    EXPECT("nonlinear IMAGE readback preserves block-linear rows", 0, read_bad(&tex, pattern, 24));
+    h_nvnTextureFinalize(&tex); h_nvnMemoryPoolFinalize(&pool); defer_drain(); munmap(mem, len);
+}
+static void overlapping_rows_case(void) {
+    enum { WIDTH = 32, HEIGHT = 3, STRIDE = 64, PITCH = WIDTH * 4, STORAGE = HEIGHT * STRIDE };
+    const size_t len = (size_t)getpagesize();
+    uint8_t *mem = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    if (mem == MAP_FAILED) abort();
+    memset(mem, 0xee, len);
+    for (size_t i = 0; i < STORAGE; i++) mem[i] = (uint8_t)(i + 1);
+    NVNmemoryPool pool;
+    pool_builder_t pb = {.mem = mem, .size = len, .flags = NVN_MEMORY_POOL_FLAGS_CPU_CACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED};
+    if (!h_nvnMemoryPoolInitialize(&pool, (const NVNmemoryPoolBuilder *)&pb)) abort();
+    NVNtextureBuilder tb;
+    NVNtexture tex;
+    h_nvnTextureBuilderSetDefaults(&tb);
+    h_nvnTextureBuilderSetWidth(&tb, WIDTH);
+    h_nvnTextureBuilderSetHeight(&tb, HEIGHT);
+    h_nvnTextureBuilderSetFormat(&tb, NVN_FORMAT_RGBA8);
+    h_nvnTextureBuilderSetFlags(&tb, NVN_TEXTURE_FLAGS_LINEAR);
+    h_nvnTextureBuilderSetStride(&tb, STRIDE);
+    h_nvnTextureBuilderSetStorage(&tb, &pool, 0);
+    if (!h_nvnTextureInitialize(&tex, &tb)) abort();
+
+    uint8_t expected[PITCH * HEIGHT] = {0}, readback[sizeof expected];
+    memcpy(expected, mem, PITCH);
+    memcpy(expected + PITCH, mem + STRIDE, PITCH);
+    memcpy(expected + 2 * PITCH, mem + 2 * STRIDE, STRIDE);
+    NVNcopyRegion region = {0, 0, 0, WIDTH, HEIGHT, 1};
+    h_nvnTextureReadTexels(&tex, NULL, &region, readback);
+    EXPECT("short pitch: ReadTexels keeps the guest row addresses and bounds", 0, memcmp(readback, expected, sizeof expected));
+
+    mtl_sub_begin();
+    id<MTLTexture> t = tex_mtl((const tex_t *)&tex);
+    EXPECT("short pitch: resolves at the guest dimensions", 1, t && t.width == WIDTH && t.height == HEIGHT && !t.buffer);
+    EXPECT("short pitch: upload completes", 1, mtl_wait(mtl_sub_commit(), 5000000000ull));
+    id<MTLBuffer> out = [g_dev newBufferWithLength:sizeof expected options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> cb = q_cb();
+    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+    [bl copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(WIDTH, HEIGHT, 1)
+               toBuffer:out destinationOffset:0 destinationBytesPerRow:PITCH destinationBytesPerImage:sizeof expected];
+    [bl endEncoding]; [cb commit]; [cb waitUntilCompleted];
+    EXPECT("short pitch: GPU readback completes", MTLCommandBufferStatusCompleted, cb.status);
+    EXPECT("short pitch: GPU reads overlapping rows and a bounded last row", 0, memcmp(out.contents, expected, sizeof expected));
+
+    h_nvnTextureFinalize(&tex);
+    h_nvnMemoryPoolFinalize(&pool);
+    defer_drain();
+    munmap(mem, len);
+}
+static void linear_size_case(unsigned width, unsigned height, int fits) {
+    const NSUInteger align = tbuf_align([g_dev minimumLinearTextureAlignmentForPixelFormat:MTLPixelFormatR8Unorm]);
+    const size_t stride = (width + align - 1) / align * align;
+    const size_t page = (size_t)getpagesize();
+    const size_t len = (stride * height + page - 1) / page * page;
+    void *mem = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    if (mem == MAP_FAILED) abort();
+    NVNmemoryPool pool;
+    pool_builder_t pb = {.mem = mem, .size = len, .flags = NVN_MEMORY_POOL_FLAGS_CPU_CACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED};
+    if (!h_nvnMemoryPoolInitialize(&pool, (const NVNmemoryPoolBuilder *)&pb)) abort();
+    NVNtextureBuilder tb;
+    NVNtexture tex;
+    h_nvnTextureBuilderSetDefaults(&tb);
+    h_nvnTextureBuilderSetWidth(&tb, width);
+    h_nvnTextureBuilderSetHeight(&tb, height);
+    h_nvnTextureBuilderSetFormat(&tb, NVN_FORMAT_R8);
+    h_nvnTextureBuilderSetFlags(&tb, NVN_TEXTURE_FLAGS_LINEAR);
+    h_nvnTextureBuilderSetStride(&tb, stride);
+    h_nvnTextureBuilderSetStorage(&tb, &pool, 0);
+    if (!h_nvnTextureInitialize(&tex, &tb)) abort();
+    id<MTLTexture> texture = tex_mtl((const tex_t *)&tex);
+    printf("LINEAR_SIZE %ux%u\n", width, height);
+    EXPECT("linear texture resolves within the device limit", fits, texture != nil);
+    if (fits) EXPECT("linear texture at the limit uses its pool's buffer", 1, texture.buffer != nil);
+    texture = nil;
+    h_nvnTextureFinalize(&tex);
+    h_nvnMemoryPoolFinalize(&pool);
+    defer_drain();
+    munmap(mem, len);
+}
 int main(void) { @autoreleasepool { setenv("DM_TBUF_ALIGN", "64", 1);   // before the first lookup (tbuf_align reads it once); the other cases' rows and offsets are 64-byte aligned
     mtl_init(); run_case(NVN_FORMAT_RGBA8); run_case(NVN_FORMAT_RGBA8_SRGB);
     render_target_stride_case();
     scaled_copy_case();
     unaligned_upload_case();
+    nonlinear_image_readback_case();
+    overlapping_rows_case();
+    unsigned limit = [g_dev supportsFamily:MTLGPUFamilyApple10] ? 32768 : 16384;
+    linear_size_case(64, limit, 1);
+    linear_size_case(64, limit + 1, 0);
+    linear_size_case(limit + 1, 1, 0);
     printf("LINEAR_READBACK cases=%d failed=%d\n",cases,failed); return failed != 0;
 } }

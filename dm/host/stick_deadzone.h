@@ -6,7 +6,6 @@
 //   - 1..50 replaces the backend's built-in deadzone with a radial deadzone of that percent;
 //   - unset, empty, "default", or invalid keeps each backend's default (10% for GameController, 12% for raw HID / GIP / XUSB,
 //     7% for Switch 1 Pro / Joy-Con, and SPI-calibrated / 10% for Switch 2 controllers).
-// Verbatim from seedds/nxnative main (issue #2101), ported with the pad_hid.h call sites (run18 build, 2026-12-05).
 #pragma once
 #include <math.h>
 #include <stdatomic.h>

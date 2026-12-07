@@ -110,6 +110,9 @@ int dm_switch2_start(const dm_switch2_front *front) { (void)front; return 0; }
 void dm_switch2_active(int on) { (void)on; }
 s2_pad *dm_switch2_pads(void) { return NULL; }
 void dm_switch2_rumble(const dm_haptic_state *state) { (void)state; }
+void dm_switch2_motion_live(int on) { (void)on; }   // front_ios.m's live DM_SW2_MOTION setting (pad_switch2_apple.m)
+void dm_switch2_paddle_live(const char *env, const char *value) { (void)env; (void)value; }   // GameMenu.swift / front_ios.m: a back paddle slot changed (pad_switch2_apple.m)
+void dm_d3_flags_write(void) {}   // front_ios.m's live DM_CHEAT_* / DM_SEASON_* settings: no guest runs here, so there is no flag table (loader.c's non-D3 build has the same empty body)
 
 int front_ios_boot_ok(void) { return 1; }
 void front_ios_boot(void) {}
@@ -117,17 +120,29 @@ bool dm_show_launcher(void *viewController, void (*done)(void)) { (void)viewCont
 
 uint64_t g_t0_ns;
 uint64_t now_ns(void) { return 1; }
+uint64_t dm_gfx_capture_next(void (*cb)(void *cgimage, void *ctx), void *ctx) { if (cb) cb(NULL, ctx); return 0; }
+void dm_gfx_capture_cancel(uint64_t id) { (void)id; }
 uint64_t mtl_present_count(void) { return 0; }
+void mtl_present_edr(float potential, float live) { (void)potential; (void)live; }
 __thread _Atomic int dm_host_work;
 void dm_gfx_suspend(int on) { (void)on; }
+void dm_fstep_settle(void) {}
 void dm_audio_suspend(int on) { (void)on; }
 void dm_audio_reset(void) {}
 void dm_audio_route_changed(void) {}
+int dm_audio_route(void) { return 2; }
 void dm_movie_active(int active) { (void)active; }
 void dm_focus_set(int state) { (void)state; }
 void guest_clock_freeze_for(int reason, int on) { (void)reason; (void)on; }
 const char *front_ios_boot_message(void) { return NULL; }
 const char *front_ios_device_check(void) { return NULL; }   // a supported GPU
+bool front_ios_hud_enabled_from_saved_choice(void) { return false; }
 void dm_cloud_saves_env(void) {}
+unsigned dm_account_users_reload(void) { return 1; }
+int dm_account_parse_user_env(const char *value) { (void)value; return -1; }
+void dm_lan_apply_saved_peers(void) {}
+void dm_lan_discovery_start(void) {}
+void dm_lan_discovery_stop(void) {}
 int save_sync_flush(int timeout_ms) { (void)timeout_ms; return 1; }
 int front_web_touch(void) { return 0; }
+void dm_session_events_end_boot_failed(void) {}

@@ -41,6 +41,12 @@ namespace Ryujinx.Graphics.Shader.Translation
             return functionId;
         }
 
+        // nxnative: a function by its id, null for a function of the shader's own that is not translated yet (SharedMemoryFence reads its callees)
+        public Function GetFunction(int functionId)
+        {
+            return functionId >= 0 && functionId < _functionList.Count ? _functionList[functionId] : null;
+        }
+
         public int GetOrCreateFunctionId(HelperFunctionName functionName, int id)
         {
             int key = (int)functionName | (id << 16);
@@ -79,6 +85,7 @@ namespace Ryujinx.Graphics.Shader.Translation
                 HelperFunctionName.ConvertFloatToDouble => GenerateConvertFloatToDoubleFunction(),
                 HelperFunctionName.TexelFetchScale => GenerateTexelFetchScaleFunction(),
                 HelperFunctionName.TextureSizeUnscale => GenerateTextureSizeUnscaleFunction(),
+                HelperFunctionName.SharedFence => GenerateSharedFence(),
                 _ => throw new ArgumentException($"Invalid function name {functionName}"),
             };
         }
@@ -204,7 +211,7 @@ namespace Ryujinx.Graphics.Shader.Translation
 
         // nxnative: Ampere HMMA.16816 with an f16 accumulator, D (16 x 8) = A (16 x 16) * B (16 x 8) + C, for one warp (Metal SIMD-group). In: the lane, the word
         // offset of this subgroup's 256-word block of the scratch shared memory `id`, A (4 words), B (2), C (2), then TensorPass's flags and A's place in shared memory (the
-        // row address of an LDSM, four matrix offsets, the row stride), which only the Metal rewrite reads; returns D's first word, the second through the out argument. Fragments (PTX mma.m16n8k16): lane L, g = L / 4,
+        // row address of an LDSM, four matrix offsets, the row stride, B's two registers before a MOVM), which only the Metal rewrite reads; returns D's first word, the second through the out argument. Fragments (PTX mma.m16n8k16): lane L, g = L / 4,
         // t = L % 4; A word r: row g + 8 (r & 1), k 2t + 8 (r >> 1) and + 1; B word r: k 2t + 8 r and + 1 of column g; C / D word r: row g + 8 r, columns 2t, 2t + 1.
         // The block holds A row-major (words 0..127, 8 a row), B transposed (128..191: row n, 8 words of k) and C / D row-major (192..255, 4 a row), so every lane stores its
         // packed words as they are. This body computes D from the block lane by lane; the shader build replaces it in the Metal source (dmsh_build.py, HMMA_MSL) with
@@ -255,6 +262,12 @@ namespace Ryujinx.Graphics.Shader.Translation
                         Operand bw = context.Load(StorageKind.SharedMemory, id, context.IAdd(colBase, Const(kw)));
                         acc[j] = context.FPFusedMultiplyAdd(context.UnpackHalf2x16Low(aw), context.UnpackHalf2x16Low(bw), acc[j]);
                         acc[j] = context.FPFusedMultiplyAdd(context.UnpackHalf2x16High(aw), context.UnpackHalf2x16High(bw), acc[j]);
+
+                        // nxnative: Ampere's f16-accumulator HMMA rounds after each block of 8 products (kw 0..3, then 4..7); mask stops Optimizer.PropagatePack from folding the round away
+                        if (kw == 3)
+                        {
+                            acc[j] = context.UnpackHalf2x16Low(context.BitwiseAnd(context.PackHalf2x16(acc[j], ConstF(0f)), Const(0xffff)));
+                        }
                     }
                 }
 
@@ -269,6 +282,21 @@ namespace Ryujinx.Graphics.Shader.Translation
             context.Return(d[0]);
 
             return new Function(ControlFlowGraph.Create(context.GetOperations()).Blocks, "dmsh_hmma16816_f16", true, TensorPass.HmmaInArguments, 1);
+        }
+
+        // nxnative: the fence SharedMemoryFence puts between a shared memory store and a later shared memory load. Here a memory barrier at workgroup scope (OpMemoryBarrier: a fence,
+        // not an execution barrier, so it is valid in divergent code); the dmsh_ name keeps the helper's name in the SPIR-V, and the shader build replaces its body in the Metal source
+        // with a simdgroup-scope fence on threadgroup memory (dmsh_rewrite.py tg_fence), which is what a warp's own order needs: the name and the empty parameter list are the contract
+        public const string SharedFenceName = "dmsh_tg_fence";
+
+        private static Function GenerateSharedFence()
+        {
+            EmitterContext context = new();
+
+            context.GroupMemoryBarrier();
+            context.Return();
+
+            return new Function(ControlFlowGraph.Create(context.GetOperations()).Blocks, SharedFenceName, false, 0, 0);
         }
 
         private static Function GenerateSharedStore8(int id)
@@ -320,7 +348,8 @@ namespace Ryujinx.Graphics.Shader.Translation
             EmitterContext context = new();
 
             Operand value = Argument(0);
-            Operand index = Argument(1);
+            // nxnative: SHFL uses b[4:0] for its lane or offset in every mode, including register operands.
+            Operand index = context.BitwiseAnd(Argument(1), Const(0x1f));
             Operand mask = Argument(2);
 
             Operand clamp = context.BitwiseAnd(mask, Const(0x1f));
@@ -344,7 +373,8 @@ namespace Ryujinx.Graphics.Shader.Translation
             EmitterContext context = new();
 
             Operand value = Argument(0);
-            Operand index = Argument(1);
+            // nxnative: SHFL uses b[4:0] for its lane or offset in every mode, including register operands.
+            Operand index = context.BitwiseAnd(Argument(1), Const(0x1f));
             Operand mask = Argument(2);
 
             Operand clamp = context.BitwiseAnd(mask, Const(0x1f));
@@ -369,7 +399,8 @@ namespace Ryujinx.Graphics.Shader.Translation
             EmitterContext context = new();
 
             Operand value = Argument(0);
-            Operand index = Argument(1);
+            // nxnative: SHFL uses b[4:0] for its lane or offset in every mode, including register operands.
+            Operand index = context.BitwiseAnd(Argument(1), Const(0x1f));
             Operand mask = Argument(2);
 
             Operand segMask = context.BitwiseAnd(context.ShiftRightU32(mask, Const(8)), Const(0x1f));
@@ -392,7 +423,8 @@ namespace Ryujinx.Graphics.Shader.Translation
             EmitterContext context = new();
 
             Operand value = Argument(0);
-            Operand index = Argument(1);
+            // nxnative: SHFL uses b[4:0] for its lane or offset in every mode, including register operands.
+            Operand index = context.BitwiseAnd(Argument(1), Const(0x1f));
             Operand mask = Argument(2);
 
             Operand clamp = context.BitwiseAnd(mask, Const(0x1f));
@@ -529,15 +561,20 @@ namespace Ryujinx.Graphics.Shader.Translation
         private static Operand GenerateSharedAtomicCasLoop(EmitterContext context, Operand wordOffset, int id, Func<Operand, Operand> opCallback)
         {
             Operand lblLoopHead = Label();
+            Operand oldValue = Local();
+            context.Copy(oldValue, context.Load(StorageKind.SharedMemory, id, wordOffset));
 
             context.MarkLabel(lblLoopHead);
 
-            Operand oldValue = context.Load(StorageKind.SharedMemory, id, wordOffset);
             Operand newValue = opCallback(oldValue);
 
             Operand casResult = context.AtomicCompareAndSwap(StorageKind.SharedMemory, id, wordOffset, oldValue, newValue);
 
             Operand casFail = context.ICompareNotEqual(casResult, oldValue);
+            // nxnative: a retry takes the value the exchange returned, not a new plain load: a plain reload can read a stale line, so the exchange never matches and the loop
+            // spins (uncraftablexd, PR #1796). A helper function's locals may be assigned more than once; the main program's sites keep their plain reload, as the Optimizer's
+            // PropagateCopy takes a local there as single-assignment
+            context.Copy(oldValue, casResult);
 
             context.BranchIfTrue(lblLoopHead, casFail);
 

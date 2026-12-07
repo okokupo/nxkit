@@ -21,6 +21,10 @@ MAGIC = b'DMROMFS1'
 HEAD = struct.Struct('<8sQQQ')
 ENT = struct.Struct('<QQIHBB')
 GUEST_NAME = 'org.d2rmobile.guest-name'
+# Files a dump tool leaves in every folder of the game's tree, which are not game files: an FTP dump keeps the server's listing as .listing (as the NUP spec's §6.3 says a producer
+# may). Packed, a game that lists a folder sees one more entry: Nintendo Switch Sports Resort cuts each name at its first '.', loaded "Parameter/<folder>/" with an empty name, got
+# no resource and crashed at main+0x9d7c60. A folder's artifacts are left out of the image (and out of a NUP's, pack_nup.py), as they are of the survey's file list
+ARTIFACTS = {b'.listing'}
 
 
 def guest(parent, name):
@@ -33,7 +37,8 @@ def children(path):
     out = []
     with os.scandir(path) as it:
         for e in it:
-            out.append((guest(path, e.name).encode(), e.path, e.is_dir(follow_symlinks=True)))
+            name, isdir = guest(path, e.name).encode(), e.is_dir(follow_symlinks=True)
+            if isdir or name not in ARTIFACTS: out.append((name, e.path, isdir))
     out.sort()
     return out
 
@@ -112,17 +117,93 @@ def copy_file(path, out):
     return n
 
 
+def replace_file(image, key, data):
+    """Replace a file in a private copy of a RomFS image. Keep every other file at its original offset."""
+    _, _, name, length, kind, flags = image.entry(key)
+    if not kind or flags:
+        raise ValueError('RomFS replacement needs an intact file')
+    index = bytearray(image.index)
+    end = image.stat.st_size - len(index)
+    # Relocate the entry so the header/index identity also differs from the stock image.
+    ENT.pack_into(index, key * ENT.size, end, len(data), name, length, kind, flags)
+    with open(image.path, 'r+b') as out:
+        out.seek(end); out.write(data); out.write(index)
+        out.seek(0); out.write(HEAD.pack(MAGIC, end + len(data), len(index), image.count))
+
+
+def add_file(image, parent, name, data):
+    """Insert a new file in an existing directory of a private RomFS image copy."""
+    name = os.fsencode(name)
+    if not name or len(name) > 0x300 or b'/' in name or b'\0' in name or name in (b'.', b'..'):
+        raise ValueError('invalid name for a RomFS file')
+    first, count, _, _, kind, _ = image.entry(parent)
+    if kind:
+        raise NotADirectoryError(image.path)
+    position = first
+    while position < first + count and image.name(position) < name:
+        position += 1
+    if position < first + count and image.name(position) == name:
+        raise FileExistsError(os.fsdecode(name))
+
+    end = image.stat.st_size - len(image.index)
+    pool = image.index[image.pool:]
+    index = bytearray(image.index[:image.pool])
+    # Child ranges follow their parents' breadth-first order. Later directories
+    # start one entry later, even when their original child range was empty.
+    for key in range(image.count):
+        a, b, offset, size, kind, flags = image.entry(key)
+        if not kind and key >= parent:
+            if key == parent:
+                b += 1
+            else:
+                a += 1
+            ENT.pack_into(index, key * ENT.size, a, b, offset, size, kind, flags)
+    index[position * ENT.size:position * ENT.size] = ENT.pack(end, len(data), len(pool), len(name), 1, 0)
+    index += pool + name
+    with open(image.path, 'r+b') as out:
+        out.seek(end); out.write(data); out.write(index)
+        out.seek(0); out.write(HEAD.pack(MAGIC, end + len(data), len(index), image.count + 1))
+
+
+def lowercase_tree(image, parent):
+    """Lowercase ASCII names below a directory in a private image copy, keeping all file extents."""
+    if image.entry(parent)[-2]:
+        raise NotADirectoryError(image.path)
+    pending = [(0, b'', parent == 0)]
+    table, names = bytearray(), bytearray()
+    for key, name, lower in pending:
+        a, b, _, _, kind, flags = image.entry(key)
+        if not kind:
+            children = sorted((image.name(k).lower() if lower else image.name(k), k) for k in range(a, a + b))
+            if any(left[0] == right[0] for left, right in zip(children, children[1:])):
+                raise ValueError(f'case collision in RomFS directory {image.name(key)!r}')
+            a = len(pending)
+            pending.extend((k, child, lower or k == parent) for child, k in children)
+        table += ENT.pack(a, b, len(names), len(name), kind, flags)
+        names += name
+    index = table + names
+    end = image.stat.st_size - len(image.index)
+    with open(image.path, 'r+b') as out:
+        out.seek(end); out.write(index); out.truncate()
+        out.seek(0); out.write(HEAD.pack(MAGIC, end, len(index), image.count))
+
+
 def pack(src, dst, reuse=False):
     src, dst = os.fspath(src), os.fspath(dst)
     ents = entries(src)
     digest = source_digest(src, ents)
     if reuse and reusable(dst, digest): return len(ents)
-    part = write(ents, dst, copy_file)
-    # A changing source must not publish a mixed image or a reuse stamp for stale data.
-    if source_digest(src, entries(src)) != digest:
-        os.unlink(part)
-        raise RuntimeError('RomFS changed while packing; run the packer again when its files are stable')
-    publish(part, dst, digest)
+    part = dst + '.part'
+    try:
+        write(ents, dst, copy_file)
+        # A changing source must not publish a mixed image or a reuse stamp for stale data.
+        if source_digest(src, entries(src)) != digest:
+            raise RuntimeError('RomFS changed while packing; run the packer again when its files are stable')
+        publish(part, dst, digest)
+    except BaseException:
+        try: Path(part).unlink(missing_ok=True)
+        except OSError: pass
+        raise
     return len(ents)
 
 

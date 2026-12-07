@@ -123,11 +123,11 @@ def loose(ctl, code, before=False, c=0x3000):   # a control section at c with a 
 
 
 class FallbackRules(unittest.TestCase):
-    def test_the_switch_is_the_profile_row_and_off_by_default(self):
-        for rows, want in (({}, False), ({'shader_raw_fallbacks': 'off'}, False), ({'shader_raw_fallbacks': 'on'}, True)):
+    def test_the_switch_is_the_profile_row_and_on_by_default(self):
+        for rows, want in (({}, True), ({'shader_raw_fallbacks': 'off'}, False), ({'shader_raw_fallbacks': 'on'}, True)):
             game = types.SimpleNamespace(get=lambda key, default=None, rows=rows: rows.get(key, default))
             self.assertEqual(ss.raw_fallbacks(game), want, rows)
-        self.assertEqual(ss.RAW_FALLBACKS, False)   # the profile the tests load at import
+        self.assertEqual(ss.RAW_FALLBACKS, True)   # the profile the tests load at import has no row: the default, on
 
     def test_reference_rules_give_the_same_shaders_with_the_switch_on(self):
         # Advance Wars' record {code pointer, control pointer, u32 code length, u32 control length}: two relocated slots and the lengths in the data

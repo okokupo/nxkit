@@ -10,15 +10,16 @@ Brought up on the Mac from 4.0.0: boot, the title with its demo race, the Mii pi
 
 | Setting | Where | Why |
 |---|---|---|
-| `render_cond on` | [`game.tsv`](game.tsv) | the race records `SetRenderEnableConditional` as a course loads: evaluated at replay, as on the GPU (drawn anyway, the same race route at the same frames looked the same; evaluated is NVN's behaviour) |
 | 4 GB layout: `mem_reserve 0x100000000`, `mem_alias 0x10000000`, `mem_stack 0x10000000`, `app_pool 0xCD500000` | `game.tsv` | no virtual address memory: the game sets a 3.03 GB heap (pool − 64 MB) in the 3.25 GB heap region |
 | `sys_resource 0x0` | `game.tsv` | the NPDM declares 0 MB of system resource: `IsVirtualAddressMemoryEnabled` is false, as on Horizon |
 | `modules main subsdk0 sdk` | `game.tsv` | every module `main` imports from |
 | `shader_groups` (`/MapObj/`, `/Course/`, `/UI/`, `/Kart/`, `/Driver/`, …) | `game.tsv` | the shader split's groups; see [Files and shaders](#files-and-shaders) |
 
+Render conditions, which the host evaluates for every game ([Conditional rendering evaluated at replay](../../../docs/reference/rendering.md#conditional-rendering-evaluated-at-replay); until 2026-11-12 the profile key `render_cond`): the race records `SetRenderEnableConditional` as a course loads: evaluated at replay, as on the GPU (drawn anyway, the same race route at the same frames looked the same; evaluated is NVN's behaviour).
+
 ## Miis
 
-The game builds Mii heads from the console's MiiModel system data, starting at boot for the title's demo race, and lists the six default Miis for its "Select a Mii". Firmware content is not the host's to ship, so Mii heads draw nothing while bodies and favourite colours show.
+The game builds Mii heads from the console's MiiModel system data, starting at boot for the title's demo race, and lists the six default Miis for its "Select a Mii". Firmware content is not the host's to ship, so without the player's own archive Mii heads draw nothing while bodies and favourite colours show.
 
 - **Current: the Mii database** (`hle_mii.c`). The first boot logged `[RED] sf: the game connects to service mii:e … mii:u itself`, then aborted: `nn::mii::Database` keeps an `IDatabaseService` of the mii service at +0 (`Database::Initialize`, `sdk+0x1c5664`), and `AppendMii` / `ShowMiiEdit` start the MiiEdit applet. The host takes over the public methods: a console with no Mii of its own (an empty database: no index, nothing to update) that still has the six default Miis every console has. The game asks for those with `Get(…, 6, SourceFlag 2)` and never reads the count (`main+0x81e954`): its boot-time list of Mii icons (`main+0x419dc8`) builds a head model for each of the six, and zeroed entries failed the model's `CharInfoAccessor::IsValid` (`CharModel::Initialize` returned 0xd67e, `main+0x8f15b0`) and crashed at `main+0x8f152c`. A CharInfo the host builds is the default Mii's parameters with Switch common colours, a create ID with version 4 and variant bits (fixed per default Mii, so a saved choice finds the same Mii; fresh for `BuildRandom`, which the title's demo race calls for 12 racers) and the nickname "no name"; every field is within `CharInfoRaw::Verify`'s ranges (`sdk+0x1b68c8`). The Mii editor is cancelled (0xE7E, which `ShowMiiEdit` itself treats as success).
 - **Current: the MiiModel stand-in** (`dm_mii_standin` in `hle_mii.c`, mounted by `hle_fs.c` `MountSystemData`; any other system data answers "target not found"). The game aborted in `fs::detail::GetFileSystemProxyServiceObject` under `fs::QueryMountSystemDataCacheSize` (`main+0x8f23bc`): it mounts system data 0100000000000802, MiiModel, as `MiiResource:` and reads `NXTexture{Low,Mid}{Linear,SRGB}.dat` and `Shape{Mid,High}.dat` whole; the SDK's Mii rendering is linked into `main` (`main+0x8f1400`–`+0x8fc000`). The host writes a stand-in of the same layout with every part empty. The layout as the code reads it:
@@ -41,7 +42,7 @@ The game builds Mii heads from the console's MiiModel system data, starting at b
 ## Rendering
 
 - **Resolved: a 2D array in a cube slot.** As a race loads, the game binds a one-layer 2D array (format 0x44) at slot 10 of two pixel shaders that declare a cube there, and it was bound as is (`texture type mismatch … declares slot 10 as Metal type 5, texture … is type 3`). The zero cube is now bound for a 2D array of fewer than six layers in a cube slot (`tex_fit`).
-- The race records conditional rendering as a course loads; `render_cond on` evaluates it at replay.
+- The race records conditional rendering as a course loads; the host evaluates it at replay.
 
 ## Files and shaders
 
@@ -59,9 +60,44 @@ The game builds Mii heads from the console's MiiModel system data, starting at b
 - From a fresh save, L+R at the title opens "Select a Mii" (Right, A takes the first default Mii).
 - 2P: from a save past the Mii pick, L+R at the title, Down, A (2P), A (Grand Prix), A (50cc) opens the controller applet; 1.5–4 s between presses, or the menu fades drop them. Headless runs report one player; two players need a second controller.
 
+## LAN Play
+
+On the main menu, hold L and R and click the left stick (`L+R+LS` in `DM_CTL`). Wireless Play changes to LAN Play. One player selects Create Room and the others select the host under Lobby. The game supports up to 12 racers. [Nintendo's LAN Play instructions](https://www.nintendo.com/en-gb/Support/Purchases-Subscriptions/Games/How-to-Use-the-LAN-Play-Feature-of-Mario-Kart-8-Deluxe-1515603.html)
+
+The 4.0.1 `main` imports the SDK 4 IPv4 configuration calls, `__errno_location`, socket error accessors, `Poll`, `SendTo` and `RecvFrom`. Its import table contains no direct `RecvMsg` or `SendMsg` call. A contributor reported completing a 4.0.1 race between two Mac processes with native sockets and Horizon errno translation. They also observed that Mario Kart ignored a room when the peers' addresses were in different /24s. This can matter on a large LAN even when the operating system can reach both addresses. [Mac race and room discovery report](https://github.com/seedds/nxnative/pull/565)
+
+**Wi-Fi HTTP discovery on the integration build, 2026-11-29.** These checks preceded the interface-selection and socket review changes. An M4 Pro Mac and a directly installed iPhone 16 Pro each hosted a 4.0.1 room. With Bluetooth discovery off and empty manual peer lists, each validated the other over HTTP, joined the room and showed moving karts on both screens. After the guest quit, each host removed its address. These short checks ended during the race. In a separate three-device check, the 16 Pro hosted, the Mac joined at 1/12, and an iPhone Duo running stock LiveContainer 3.8.14 joined at 2/12. Each device discovered the other two over Wi-Fi with empty address lists and Bluetooth discovery off. All three karts moved on track. When the Duo left, both remaining devices removed it.
+
+Each game advertises its HTTP capabilities as `_http._tcp` on Wi-Fi. The Mac firewall must allow incoming connections to the game executable for the phone to validate it. The expected discovery logs are:
+
+```
+lan: discovery http
+lan: explicit peers 0
+lan: on-link en0 192.0.2.10/24 wifi
+lan: http peer 192.0.2.11 instance=<16 hex digits> iface=en0
+```
+
+When the other game quits, it logs `lan: http removed 192.0.2.11 reason=gone`. If the other game stops answering, it logs `reason=timeout` or `reason=unreachable` after two rechecks, about 20 seconds. A Wi-Fi address change logs `reason=interface`. These lines mean something else:
+
+- `lan: http discovery refused (not authorized)`: the running app's `NSBonjourServices` lacks `_http._tcp`, or local network access was denied.
+- `lan: http discovery is waiting for local network access`: the system prompt is still open.
+- `lan: on-link none`: the device has no Wi-Fi IPv4 address.
+
+The Mac launcher only asks for access, so it never logs `discovery http`, and nothing is advertised under its name.
+
 ## Found on this game
 
+- [LAN rooms across nxnative devices](../../../docs/reference/services.md#lan-rooms-across-nxnative-devices).
+
+- [Offline HTML startup overflows a small guest stack](../../../docs/reference/services.md#offline-html-startup-overflows-a-small-guest-stack): the Info screen (main menu, bottom row) crashed on 4.0.1. Checked on the Mac with 4.0.0 (2026-11-13): the page (`htmlcontents.htdocs/html/USen/index.html`) shows, B closes it (exit reason 1), it opens again and the menu takes input after.
+- [Offline pages moved by the Switch browser's focus navigation](../../../docs/reference/services.md#offline-pages-moved-by-the-switch-browsers-focus-navigation) (resolved): the Info page's D-pad and A did nothing (its entries are `tabindex` elements the Switch browser's spatial navigation moves), its clicks threw on `window.nx.playReport`, its footer icon drew as an empty square, and after a subpage B no longer closed it. Checked on the Mac with 4.0.0 (2026-11-13): the D-pad moves through Driving Techniques, Items and Battle with the page's own wraps, A opens each, the Items grid moves both ways, B goes back and from the index closes the page (exit reason 1), and the menu takes input after. The page's sounds (`nx.playSystemSe`) stay silent.
+- **A PDP Wired Controller for Xbox One over USB (resolved, Mac):** macOS has no driver for it, so the host powers it on and reads it: [Xbox One controllers from other makers over USB](../../../docs/reference/services.md#xbox-one-controllers-from-other-makers-over-usb). Checked with v1507328 on a MacBook Pro M1 (2026-11-14): player 1, every button.
+- **A wired PDP Xbox 360 pad over USB (Mac, hardware retest pending):** macOS has no driver for third-party wired Xbox 360 pads (`0e6f:0301`), so the host reads them via the shared `IOUSBHost` reader: [Wired Xbox 360 controllers from other makers over USB](../../../docs/reference/services.md#wired-xbox-360-controllers-from-other-makers-over-usb). Reported in [PR #2436](https://github.com/seedds/nxnative/pull/2436) on 4.0.1 (Apple M5, macOS 27.2) alongside a Turtle Beach REACT-R (`10f5:7024`); hardware retest on the unified `IOUSBHost` path is pending.
+- [A game that asks for an amiibo never finds one](../../../docs/reference/services.md#a-game-that-asks-for-an-amiibo-never-finds-one) (resolved, not played): 4.0.1 reads an amiibo's series from `ModelInfo`+3 (`main+0x48629c`) and switches on the series values 4–19, with cases for Splatoon, Animal Crossing, The Legend of Zelda, Kirby, Pikmin and Metroid; the host had the figure type there, so none matched ([#3538](https://github.com/seedds/nxnative/issues/3538)).
+- **Sky-High Sundae's sky in red blocks (resolved, Mac):** the blue dome lost its depth test against the sunset panorama under it by one rounding step: [Depth on the far plane](../../../docs/reference/rendering.md#depth-on-the-far-plane). A depth bias with clamping on the course's four dome shaders removed the blocks in an on/off test of the same frame; the fix covers every vertex shader with z = w (a far value above the near one), and the course was checked in play on an M5 MacBook Air.
 - **Display sleep during controller play on the Mac (resolved, player-confirmed):** [Mac display sleep during controller play](../../../docs/reference/services.md#mac-display-sleep-during-controller-play).
+- **LAN play on the host's sockets (`DM_NETWORK=lan`):** [Network mode: the game's sockets on the host's own](../../../docs/reference/services.md#network-mode-the-games-sockets-on-the-hosts-own). Extracted from the NX Port Studio transport that carried a Mac–Switch LAN race on 3.0.5 (2026-10-31); not yet run in a multi-device LAN session on this head.
+- **TLS on guest sockets (`DM_NETWORK=online`):** [TLS in network mode](../../../docs/reference/services.md#tls-in-network-mode). Prior in-game evidence was an online race on 4.0.1 in NX Port Studio (2026-11-02); on `main` it is verified by `t_ssl`, not yet run in a live game session.
 - **Resolved in the sanitizer audit:** [Unaligned command headers during layout probing](../../../docs/reference/audio.md#unaligned-command-headers-during-layout-probing), reproduced with the SDK 4 command-list fixture.
 
 - **Audio layout detection after incomplete startup lists (resolved):** [Incomplete startup lists must not select the command layout](../../../docs/reference/audio.md#incomplete-startup-lists-must-not-select-the-command-layout).
@@ -77,7 +113,8 @@ General host changes first needed here; each applies to every game:
 - **The audio renderer's update lock read off each SDK's `Update`** (`update_lock`): [The renderer's update lock (`update_lock`)](../../../docs/reference/audio.md#the-renderers-update-lock-update_lock).
 - **The zero cube for a 2D array of fewer than six layers in a cube slot** (`tex_fit`): [A 2D texture in a cube slot binds the zero cube](../../../docs/reference/rendering.md#a-2d-texture-in-a-cube-slot-binds-the-zero-cube).
 - **Cold Mac Metal shader builds:** [Cold Mac shader builds compile each pixel shader more than once](../../../docs/reference/shaders.md#cold-mac-shader-builds-compile-each-pixel-shader-more-than-once). Apple M2, `J=8`, no keys, `own_compilers`: 22:46 (1366 s) to 14:47 (886.86 s), 1.54×.
+- **SDK 4's `addrinfo` order in network-mode name resolution:** [Name resolution in network mode](../../../docs/reference/services.md#name-resolution-in-network-mode).
 
 ## Open
 
-- Mii heads draw nothing: the host ships no MiiModel firmware data (the player README notes "no Mii heads").
+- Mii heads draw nothing unless the player supplies their console's MiiModel archive (`0100000000000802`) under `DM_SYSTEM_DIR` ([A console's own Mii database and system data](../../../docs/reference/services.md#a-consoles-own-mii-database-and-system-data)); not run with one, as no console files are on hand.

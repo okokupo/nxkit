@@ -1,17 +1,12 @@
 """Foundation Engine's Switch Tiger archives and their NVN shader libraries."""
 
 from contextlib import ExitStack
-import os
 import re
 import struct
-import sys
 import zlib
 
-# This branch keeps romfs in dm/tools, and the control-section magic and red() are shader_split.py's own (there is no shader_binary.py)
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../tools'))   # romfs
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # shader_split
 from romfs import open
-from shader_split import CTL_MAGIC, red
+from shader_binary import CTL_MAGIC, red
 
 
 TAFS3 = b'TAFS\x03\0\0\0'

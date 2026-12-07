@@ -47,8 +47,8 @@ class ToolPath(unittest.TestCase):   # issue #1474: TOOL_PATHS are fallbacks, so
                 directory.mkdir()
                 for name in names: tool = directory / name; tool.write_text('#!/bin/sh\n'); tool.chmod(0o755)
             with mock.patch.object(nsp, 'TOOL_PATHS', [str(fallback)]):
-                env = nsp.tool_env({'PATH': str(caller), 'HOME': '/h'})
-            self.assertEqual(env, {'PATH': os.pathsep.join([str(caller), str(fallback)]), 'HOME': '/h'})
+                env = nsp.tool_env({'PATH': str(caller), 'HOME': '/h', 'DM_SAVE_SYNC': '/cloud', 'DM_SAVE_SYNC_CHOICE': 'cloud'})   # the build's host runs play on scratch saves: never the player's cloud (docs/reference/services.md)
+            self.assertEqual(env, {'PATH': os.pathsep.join([str(caller), str(fallback)]), 'HOME': '/h', 'DM_SAVE_SYNC': '0'})
             for name in ('zstd', 'make'): self.assertEqual(shutil.which(name, path=env['PATH']), str(caller / name))
             self.assertEqual(shutil.which('xcodegen', path=env['PATH']), str(fallback / 'xcodegen'))
 
@@ -150,6 +150,15 @@ class ChainCheck(unittest.TestCase):   # dmsh_build.py run directly (tool_lock.c
         self.assertEqual(len(bad), 1, bad); self.assertIn('the translator does not run (Killed: 9)', bad[0]); self.assertIn('native_tools.sh', bad[0])
         bad = self.check('0123456789abcdef')   # a translator that runs but was built from other source: the lock line and the rebuild line
         self.assertEqual(len(bad), 2, bad); self.assertIn('xlate_source: lock', bad[0]); self.assertIn('native_tools.sh dmsh_xlate', bad[1])
+
+    def test_update_lock_refuses_missing_tools(self):
+        with open(dmsh_chain.LOCK) as f: lock = dict(l.rstrip('\n').split('\t', 1) for l in f if '\t' in l and not l.startswith('#'))
+        with tempfile.TemporaryDirectory() as d:
+            dst = Path(d) / 'dmsh_chain.lock'; dst.write_text('keep\n')
+            with mock.patch.object(tool_lock, 'tools_now', lambda: {**lock, 'xlate_source': dmsh_chain.xlate_source_sha(), 'metal_macosx': 'missing', 'metal_iphoneos': 'missing'}):
+                with self.assertRaises(SystemExit) as cm: tool_lock.update_lock(str(dst))
+            self.assertIn('missing tools: metal_macosx, metal_iphoneos', str(cm.exception))
+            self.assertEqual(dst.read_text(), 'keep\n')
 
 
 if __name__ == '__main__': unittest.main()

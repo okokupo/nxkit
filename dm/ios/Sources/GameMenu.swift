@@ -1,25 +1,62 @@
-// The in-game menu, opened by the gamepad's menu button at the top centre (DmGamepad.m): the controller layout, then the settings-screen settings the running game takes at once
+// The in-game menu, opened by the gamepad's menu button (DmGamepad.m): the controller layout, then the settings-screen settings the running game takes at once
 // (front_ios.m dm_setting_live), grouped as on the settings screen but without its headings, one row each, so the menu stays short over the game (its text size is fixed: front_ios.m
 // startGame). A pick is saved as Play saves it (LauncherModel.choose), so the settings screen shows it at the next start; a setting an env file fixes is shown, not changed. Settings
-// that need the next start (language, pipelines, the frame rate and so on), and the sliders, stay on the settings screen, which the menu's title points to.
+// that need the next start (language, pipelines, the frame rate and so on), and ranges without live support, stay on the settings screen, which the menu's title points to.
 import SwiftUI
 import UIKit
 
 var gameMenuModel: LauncherModel?   // the settings screen's model (Launcher.swift); nil in an app without one: the menu has the layout only
 
+// Front ends supply DM_GAME_MENU_TEXT in this order. Keep each position stable for older front ends.
+enum GameMenuText: Int, CaseIterable {
+    case moreSettings, controllerLayout, tap, fixedSetting, screenshot
+
+    var english: String {
+        switch self {
+        case .moreSettings: return "More settings on the start screen"
+        case .controllerLayout: return "Controller layout"
+        case .tap: return "Tap"
+        case .fixedSetting: return "Set in env.txt"
+        case .screenshot: return "Take Screenshot"
+        }
+    }
+
+    // This branch's own labels: its launcher and its settings rows are in Chinese (38184a2f had the first three as literals here; "Set in env.txt" was English there too)
+    var own: String {
+        switch self {
+        case .moreSettings: return "更多设置在启动页"
+        case .controllerLayout: return "按键布局"
+        case .tap: return "点按"
+        case .fixedSetting: return "Set in env.txt"
+        case .screenshot: return "截图"
+        }
+    }
+
+    // fallback: the text for a line the payload lacks or leaves blank; nil is the English one (the upstream tests rely on it)
+    static func line(_ label: GameMenuText, in payload: String?, fallback: String? = nil) -> String {
+        let lines = (payload ?? "").replacingOccurrences(of: "\\n", with: "\n").components(separatedBy: "\n")
+        let fallbackText = fallback ?? label.english
+        guard label.rawValue < lines.count else { return fallbackText }
+        let text = lines[label.rawValue].trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? fallbackText : text
+    }
+
+    var text: String { Self.line(self, in: getenv("DM_GAME_MENU_TEXT").flatMap { String(validatingCString: $0) }, fallback: own) }
+}
+
 @_cdecl("dm_game_menu")
 public func dmGameMenu() -> UnsafeMutableRawPointer {
-    let title = gameMenuModel != nil ? "更多设置在启动页" : ""
+    let title = gameMenuModel != nil ? GameMenuText.moreSettings.text : ""
     let menu = UIMenu(title: title, children: [UIDeferredMenuElement.uncached { done in done(gameMenuItems()) }])   // built each time it opens, so it shows the current choices
     return Unmanaged.passRetained(menu).toOpaque()
 }
 
 private func gameMenuItems() -> [UIMenuElement] {
-    let names = ["2D", "3D", "点按"]
+    let names = ["2D", "3D", GameMenuText.tap.text]
     let layouts = (0..<3).filter { dm_pad_layout_offered(Int32($0)) }.map { l in
         UIAction(title: names[l], state: dm_pad_layout() == l ? .on : .off) { _ in dm_pad_layout_set(Int32(l)) }
     }
-    let layout = UIMenu(title: "按键布局", options: .singleSelection, children: layouts)   // a choice's value shows in its submenu: a subtitle would make each row two lines
+    let layout = UIMenu(title: GameMenuText.controllerLayout.text, options: .singleSelection, children: layouts)   // a choice's value shows in its submenu: a subtitle would make each row two lines
     var items: [UIMenuElement] = []
     var placed = false
     if let m = gameMenuModel {
@@ -33,14 +70,26 @@ private func gameMenuItems() -> [UIMenuElement] {
             var rows: [UIMenuElement] = []
             if controls && !placed { rows = [layout]; if pro2First == nil { rows += comboEntryRows(m) }; placed = true }
             if pro2 { rows += comboEntryRows(m) }
-            for s in m.rowsInGame(in: section) where (s.kind == "choice" || s.kind == "toggle" || s.kind == "value") && dm_setting_live(s.env, nil) {
-                rows.append(gameMenuRow(m, s))   // the paddle rows stay in the flat list: as a 背键 submenu they were three levels deep (a choice row is itself a submenu), one past what the system menu keeps (Bug 4); run13's flat rows are the shape that showed
+            // run20: a free numeric field (kind "value") is a row of its own (gameMenuRow opens the keypad dialog); a range is the upstream's submenu (gameMenuRange)
+            for s in m.rowsInGame(in: section) where dm_setting_live(s.env, nil) {
+                if s.kind == "choice" || s.kind == "toggle" || s.kind == "value" { rows.append(gameMenuRow(m, s)) }   // the paddle rows stay in the flat list: as a 背键 submenu they were three levels deep (a choice row is itself a submenu), one past what the system menu keeps (Bug 4); run13's flat rows are the shape that showed
+                else if let range = gameMenuRange(m, s) { rows.append(range) }
             }
             if !rows.isEmpty { items.append(UIMenu(options: .displayInline, children: rows)) }   // the block is built here: the menu takes a copy of the array, so a row appended after this line is in no menu (run19 gate caught the old order doing exactly that)
         }
     }
     if !placed { items.insert(UIMenu(options: .displayInline, children: [layout]), at: 0) }
     NSLog("[gameMenu] blocks %d", items.count)
+    if PrewarmUpload.available {
+        let upload = UIAction(title: PrewarmUpload.label, state: PrewarmUpload.enabled ? .on : .off) { _ in
+            PrewarmUpload.setEnabled(!PrewarmUpload.enabled)
+        }
+        upload.subtitle = PrewarmUpload.detail
+        items.append(UIMenu(options: .displayInline, children: [upload]))
+    }
+    // First, above the layout and the settings: it is the one mid-game action a player reaches for often
+    let shot = UIAction(title: GameMenuText.screenshot.text, image: UIImage(systemName: "camera")) { _ in front_screenshot_take() }
+    items.insert(UIMenu(options: .displayInline, children: [shot]), at: 0)
     return items
 }
 
@@ -64,19 +113,43 @@ private func gameMenuRow(_ m: LauncherModel, _ s: Setting) -> UIMenuElement {
     if s.kind == "value" {
         // v20: a free numeric field (DM_CHEAT_RES_VALUE): shows the current value, opens a keypad dialog
         let a = UIAction(title: "\(s.label): \(now)", attributes: attributes) { _ in askValue(m, s) }
-        if fixed { a.subtitle = "Set in env.txt" }
+        if fixed { a.subtitle = GameMenuText.fixedSetting.text }
         return a
     }
     if s.kind == "toggle" {
         let a = UIAction(title: s.label, attributes: attributes, state: now == s.onValue ? .on : .off) { _ in pick(now == s.onValue ? s.offValue : s.onValue) }
-        if fixed { a.subtitle = "Set in env.txt" }
+        if fixed { a.subtitle = GameMenuText.fixedSetting.text }
         return a
     }
-    // The Switch 2 paddle slots follow the pads actually connected (work order batch 2, 2026-12-02): only keys a connected pad could press, the d-pad group only for pads that have one. No pads: the profile's list, as before
-    let options: [[String]] = s.env.hasPrefix("DM_SW2_GL_") || s.env.hasPrefix("DM_SW2_GR_") ? paddleChoices(s.options ?? []) : (s.options ?? [])
+    // The Switch 2 paddle slots follow the pads actually connected (work order batch 2, 2026-12-02): only keys a connected pad could press, the d-pad group only for pads that have one. No pads: the options offered, as before
+    let offered = offeredOptions(s, current: now)
+    let options = s.env.hasPrefix("DM_SW2_GL_") || s.env.hasPrefix("DM_SW2_GR_") ? paddleChoices(offered) : offered
     let current = options.first { $0[0] == now }?[1] ?? now
     let actions = options.map { o in UIAction(title: o[1], attributes: attributes, state: o[0] == now ? .on : .off) { _ in pick(o[0]) } }
-    return UIMenu(title: s.label, subtitle: fixed ? "\(current), set in env.txt" : nil, options: .singleSelection, children: actions)
+    return UIMenu(title: s.label, subtitle: fixed ? "\(current) · \(GameMenuText.fixedSetting.text)" : nil, options: .singleSelection, children: actions)
+}
+
+private func gameMenuRange(_ m: LauncherModel, _ s: Setting) -> UIMenuElement? {
+    guard let spec = s.rangeSpec else { return nil }
+    let now = m.values[s.env] ?? s.def
+    if m.fixed.contains(s.env) {
+        let label = s.validRangeValue(now).map { m.rangeLabel(s, $0) } ?? now
+        let action = UIAction(title: s.label, attributes: .disabled) { _ in }
+        action.subtitle = "\(label) · \(GameMenuText.fixedSetting.text)"
+        return action
+    }
+    let span = (spec.bounds.upperBound - spec.bounds.lowerBound) / spec.step
+    guard span.isFinite, let steps = Int(exactly: span.rounded()), (1...100).contains(steps) else { return nil }
+    let actions = (0...steps).map { i in
+        let raw = min(spec.bounds.upperBound, spec.bounds.lowerBound + Double(i) * spec.step)
+        let n = abs(raw) < 1e-9 ? 0.0 : raw
+        let value = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), n)
+        let selected = abs((Double(now) ?? .nan) - n) < 1e-6
+        return UIAction(title: m.rangeLabel(s, n), state: selected ? .on : .off) { _ in
+            m.choose(s, value)   // choose applies the live ones itself (run19); dm_setting_live here too would double-apply
+        }
+    }
+    return UIMenu(title: s.label, options: .singleSelection, children: actions)
 }
 
 // Paddle-slot choices from what the connected Switch pads can press (dm_switch2_pads_caps): the same value strings the settings ship (s2_paddle_key in switch2_proto.h), so a saved choice keeps working when the pad changes
@@ -232,9 +305,8 @@ private func askValue(_ m: LauncherModel, _ s: Setting) {
     ac.addTextField { f in f.text = now; f.keyboardType = .numberPad }
     ac.addAction(UIAlertAction(title: "OK", style: .default) { _ in
         guard let t = ac.textFields?.first?.text, s.accepts(t) else { return }
-        m.choose(s, t)
-        _ = dm_setting_live(s.env, t)
+        m.choose(s, t)   // choose applies the live ones itself (run19); dm_setting_live here too would double-apply
     })
-    ac.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+    ac.addAction(UIAlertAction(title: "取消", style: .cancel))
     presentVC(ac)
 }

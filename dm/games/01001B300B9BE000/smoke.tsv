@@ -1,11 +1,10 @@
-# A normal, non-seasonal hero in <id>_build/run/save (copied for each run).
-# A accepts the title, Continue and Normal difficulty; later A presses attack.
-# This route does not depend on edited drops, offline seasons or other game patches.
-save	run
-keys	20:A*6/4
-secs	95
-quick	60
-reach	900@55
-window	60	30
-shots	65,80,90
-hang	25
+# Fresh save past the autosave notice, the Blizzard logo movie and the gamma screen (A) to hero creation, where the "New on Nintendo Switch" notice stays open over the lit 3D hero
+# until B: screenshots only while it is up. Naming a hero needs DM_KBD, which a smoke route cannot set.
+save	new
+keys	25:A*4/3
+secs	80
+quick	70
+reach	3000@65
+window	55	20
+shots	60,70
+hang	20

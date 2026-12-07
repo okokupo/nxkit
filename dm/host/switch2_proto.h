@@ -16,6 +16,7 @@
 #include <math.h>
 #include <time.h>
 #include "dm_input.h"
+#include "stick_deadzone.h"
 
 #define S2_COMPANY_ID 0x0553
 #define S2_VENDOR_ID  0x057E
@@ -35,7 +36,9 @@ enum { S2_SUB_MEMORY_READ = 0x04, S2_SUB_LEDS_SET = 0x07, S2_SUB_FEATURE_SET = 0
 // 0x12 are int16 position counters that wrap (x right, y toward the player), 0x14 and 0x16 jump from about 1,600 and 150 on a surface to about 4,600 and 3,200 when lifted
 #define S2_FEATURE_MOUSE 0x10
 #define S2_MOUSE_SURFACE_MAX 1000   // 0x16 below this: on a surface
-enum { S2_ADDR_INFO = 0x00013000u, S2_ADDR_FACTORY_STICK1 = 0x000130A8u, S2_ADDR_FACTORY_STICK2 = 0x000130E8u, S2_ADDR_USER_STICK1 = 0x001FC042u, S2_ADDR_USER_STICK2 = 0x001FC062u };
+enum { S2_ADDR_INFO = 0x00013000u, S2_ADDR_STICK1 = 0x00013080u, S2_ADDR_STICK2 = 0x000130C0u, S2_ADDR_USER_STICK1 = 0x001FC042u, S2_ADDR_USER_STICK2 = 0x001FC062u };
+// Each stick's factory block (S2_ADDR_STICK1 / 2): its stick parameters (S2_STICK_PARAMS bytes), then its calibration (9 bytes: 0x130A8, 0x130E8)
+enum { S2_STICK_PARAMS = 0x28, S2_STICK_BLOCK = S2_STICK_PARAMS + 9 };
 
 // Raw button bits (32-bit little endian at report offset 4; the top three bits are always set). The right Joy-Con's rail buttons are 0x10 / 0x20 and the left's 0x100000 / 0x200000
 // (the Switch 1 order: SR before SL).
@@ -141,8 +144,8 @@ static inline int s2_info_parse(const uint8_t *d, size_t n, uint16_t *vid, uint1
 }
 
 // Stick calibration (0x0B bytes): centre, maximum and minimum travel, each a packed 12-bit pair
-typedef struct { float cx, cy, maxx, maxy, minx, miny; int valid; } s2_cal;
-static inline void s2_cal_default(s2_cal *c) { c->cx = c->cy = 2048; c->maxx = c->maxy = c->minx = c->miny = 1200; c->valid = 0; }
+typedef struct { float cx, cy, maxx, maxy, minx, miny; int valid; float dead; } s2_cal;   // dead: the stick's own dead zone in raw counts (s2_params_dead), 0 when unknown
+static inline void s2_cal_default(s2_cal *c) { c->cx = c->cy = 2048; c->maxx = c->maxy = c->minx = c->miny = 1200; c->valid = 0; c->dead = 0; }
 static inline int s2_cal_blank(const uint8_t *d, size_t n) { return !d || n < 3 || (d[0] == 0xFF && d[1] == 0xFF && d[2] == 0xFF); }
 static inline int s2_cal_parse(const uint8_t *d, size_t n, s2_cal *c) {
     if (!d || !c || n < 9 || s2_cal_blank(d, n)) return 0;
@@ -153,17 +156,65 @@ static inline int s2_cal_parse(const uint8_t *d, size_t n, s2_cal *c) {
     c->valid = c->maxx > 100 && c->maxy > 100 && c->minx > 100 && c->miny > 100;
     return c->valid;
 }
-static inline float s2_cal_axis(float v, float centre, float up, float down, float dead) {
-    float s = v - centre;
-    if (s > dead) return up > 0 ? fminf(s / up, 1.f) : 0.f;
-    if (s < -dead) return down > 0 ? -fminf(-s / down, 1.f) : 0.f;
-    return 0.f;
+// Stick parameters (S2_STICK_PARAMS bytes before each stick's calibration, 0x13080 and 0x130C0): a format byte, then 13 packed 12-bit pairs, x and y. They are the same on
+// every controller of a model and differ between models (the left and right Joy-Con 2 hold the same bytes), so they are the model's stick constants, as the Switch 1 controllers'
+// "stick parameters" at 0x6086 / 0x6098 are, whose third value is the dead zone the console applies (about 15 % of the travel on a Joy-Con, 10 % on a Pro Controller:
+// dekuNukem/Nintendo_Switch_Reverse_Engineering, spi_flash_notes.md). Dumps of real controllers (ndeadly/switch2_controller_research memory_layout.md; GP2040-CE's
+// Switch2ProDescriptors.h) read, pair by pair:
+//   Pro Controller 2 (format 01): 2477 1621 160 160 226 226 3482 3482 1290 1290 1583 1583
+//   Joy-Con 2, left and right (02): 2732/2730 1363 147 147 210 210 3276/3482 3276/3482 724 724 1167 1167
+// The last pair is the model's nominal travel (in their own calibrations the same dumps' sticks travel 1510 to 1615 and 1163 to 1237 counts). The third pair is taken as the dead zone:
+// 10 % of the nominal travel on the Pro Controller 2 and 12.6 % on a Joy-Con 2, where the Switch 1 models' dead zones lie. That reading is inferred from those two facts, not from
+// the console's hid code, so a value outside S2_DEAD_MIN..S2_DEAD_MAX of the travel is not trusted and S2_DEAD_SHARE is used instead.
+// Returns the dead zone in raw counts, 0 for a block that is blank, too short or not of that shape.
+static inline float s2_params_dead(const uint8_t *d, size_t n) {
+    if (!d || n < S2_STICK_PARAMS || d[0] == 0xFF) return 0;
+    const uint8_t *t = d + 1 + 3 * 2;   // the third pair
+    uint32_t p = (uint32_t)t[0] | (uint32_t)t[1] << 8 | (uint32_t)t[2] << 16, x = p & 0xFFF, y = p >> 12;
+    if (x != y || x == 0 || x == 0xFFF) return 0;   // the pairs of these values hold the same x and y
+    return (float)x;
 }
-// A stick in -1..1 (x right, y up), a deadzone of dead raw counts around the centre
-static inline void s2_cal_apply(const s2_cal *c, uint16_t rawx, uint16_t rawy, float dead, float *x, float *y) {
-    s2_cal d; if (!c || !c->valid) { s2_cal_default(&d); c = &d; }
-    *x = s2_cal_axis((float)rawx, c->cx, c->maxx, c->minx, dead);
-    *y = s2_cal_axis((float)rawy, c->cy, c->maxy, c->miny, dead);
+
+// One stick's calibration from its factory block (S2_STICK_BLOCK bytes at S2_ADDR_STICK1 / 2: the parameters, then the calibration) and its user calibration (0x0B bytes at
+// S2_ADDR_USER_STICK1 / 2, blank unless the stick was calibrated on a console; either may be NULL): the user's centre and travel when set, else the factory's, and the dead zone
+// from the parameters either way. Returns 2 for the user's calibration, 1 for the factory's, 0 for none (c keeps the typical travel, s2_cal_default, and any dead zone read).
+static inline int s2_cal_from_flash(const uint8_t *block, size_t n, const uint8_t *user, size_t un, s2_cal *c) {
+    s2_cal_default(c); s2_cal t;
+    if (block && n >= S2_STICK_PARAMS) c->dead = s2_params_dead(block, n);
+    float dead = c->dead;
+    if (user && s2_cal_parse(user, un, &t)) { *c = t; c->dead = dead; return 2; }
+    if (block && n >= S2_STICK_BLOCK && s2_cal_parse(block + S2_STICK_PARAMS, n - S2_STICK_PARAMS, &t)) { *c = t; c->dead = dead; return 1; }
+    return 0;
+}
+
+// The share of the travel a stick's dead zone takes when the stick has none of its own (none read, or one outside S2_DEAD_MIN..S2_DEAD_MAX): the Pro Controller 2's value
+#define S2_DEAD_SHARE 0.10f
+#define S2_DEAD_MIN 0.03f
+#define S2_DEAD_MAX 0.25f
+// The stick's own dead zone as a share of its mean travel, 0 when it has none to trust
+static inline float s2_cal_dead_own(const s2_cal *c) {
+    float travel = (c->maxx + c->minx + c->maxy + c->miny) / 4, share = travel > 0 ? c->dead / travel : 0;
+    return share >= S2_DEAD_MIN && share <= S2_DEAD_MAX ? share : 0;
+}
+static inline float s2_cal_dead_share(const s2_cal *c) { float own = s2_cal_dead_own(c); return own > 0 ? own : S2_DEAD_SHARE; }
+static inline float s2_cal_default_dead(const s2_cal *c) {
+    s2_cal d; if (!c || !c->valid) { s2_cal_default(&d); if (c) d.dead = c->dead; c = &d; }
+    return s2_cal_dead_share(c);
+}
+// A stick in -1..1 (x right, y up): each axis over its travel on that side of the centre, then a round dead zone (the stick's own, s2_cal_dead_share, or DM_STICK_DEADZONE_L / _R),
+// and past it the deflection scaled back to start at 0, as pad_hid_stick does. A stick that comes to rest a little off its centre reads 0, and the output grows from 0 at the dead zone's
+// edge instead of jumping to it, and a small movement keeps both axes (a dead zone per axis would zero the smaller one). Each axis is clamped after the scale.
+// Before (2026-11), each axis had its own dead zone of 40 raw counts with no scale: a Pro Controller 2's right stick comes to rest 0 to 60 counts off its centre, so it read 0 or
+// a constant 3 to 5 % after a release, and Breath of the Wild, which decides at the start of an aim whether the right stick is in use, left motion aiming off about half the time.
+static inline void s2_cal_apply_dead(const s2_cal *c, uint16_t rawx, uint16_t rawy, float dead, float *x, float *y) {
+    s2_cal d; if (!c || !c->valid) { s2_cal_default(&d); if (c) d.dead = c->dead; c = &d; }
+    float sx = (float)rawx - c->cx, sy = (float)rawy - c->cy;
+    float tx = sx >= 0 ? c->maxx : c->minx, ty = sy >= 0 ? c->maxy : c->miny;
+    float nx = tx > 0 ? sx / tx : 0, ny = ty > 0 ? sy / ty : 0;
+    stick_deadzone_apply_f(nx, ny, dead, x, y);
+}
+static inline void s2_cal_apply(const s2_cal *c, uint16_t rawx, uint16_t rawy, float *x, float *y) {
+    s2_cal_apply_dead(c, rawx, rawy, s2_cal_default_dead(c), x, y);
 }
 
 // Player LED patterns of the console for players 1..8
@@ -276,33 +327,36 @@ static inline uint64_t s2_buttons_seq(uint32_t b, int joycon, int alone, s2_padd
     return m;
 }
 
+// Without the sequencers: a paddle's mapped keys all at once (as DM_SW2_SEQ_MS=0 gives). s2_pad_input itself goes through s2_buttons_seq
 static inline uint64_t s2_buttons(uint32_t b, int joycon, int alone) { return s2_buttons_seq(b, joycon, alone, NULL, NULL); }
-
-#define S2_DEADZONE 40.f   // raw counts around the centre
-
 // The pad's buttons and sticks (-32767..32767, y up): a Pro Controller 2's as they are; two Joy-Cons together are a Pro Controller (the left's stick is the left stick, the
 // right's the right stick); one Joy-Con alone is used sideways. Returns 0 when the pad holds no controller.
 static inline int s2_pad_input(s2_pad_state *p, uint64_t *buttons, int32_t st[4]) {   // non-const: the paddle sequencers advance with the report
     float x, y; uint64_t m = 0; st[0] = st[1] = st[2] = st[3] = 0;
-#define STICK(i, dev, c, rx_, ry_) do { s2_cal_apply(&(dev)->cal[c], rx_, ry_, S2_DEADZONE, &x, &y); st[i] = (int32_t)lrintf(x * DM_STICK_MAX); st[(i) + 1] = (int32_t)lrintf(y * DM_STICK_MAX); } while (0)
+#define STICK(i, side, dev, c, rx_, ry_) do { \
+    const s2_cal *cal_ = &(dev)->cal[c]; \
+    s2_cal_apply_dead(cal_, rx_, ry_, stick_deadzone_for(side, s2_cal_default_dead(cal_)), &x, &y); \
+    st[i] = (int32_t)lrintf(x * DM_STICK_MAX); st[(i) + 1] = (int32_t)lrintf(y * DM_STICK_MAX); \
+} while (0)
     if (p->pro.have) {
         m = s2_buttons_seq(p->pro.r.buttons, 0, 0, &p->gl_seq, &p->gr_seq);
-        STICK(0, &p->pro, 0, p->pro.r.lx, p->pro.r.ly); STICK(2, &p->pro, 1, p->pro.r.rx, p->pro.r.ry);
+        STICK(0, 0, &p->pro, 0, p->pro.r.lx, p->pro.r.ly); STICK(2, 1, &p->pro, 1, p->pro.r.rx, p->pro.r.ry);
     } else if (p->left.have && p->right.have) {
         m = s2_buttons_seq(p->left.r.buttons, 1, 0, &p->gl_seq, &p->gr_seq) | s2_buttons_seq(p->right.r.buttons, 1, 0, &p->gl_seq, &p->gr_seq);
-        STICK(0, &p->left, 0, p->left.r.lx, p->left.r.ly); STICK(2, &p->right, 0, p->right.r.rx, p->right.r.ry);
+        STICK(0, 0, &p->left, 0, p->left.r.lx, p->left.r.ly); STICK(2, 1, &p->right, 0, p->right.r.rx, p->right.r.ry);
     } else if (p->left.have) {
-        m = s2_buttons_seq(p->left.r.buttons, 1, 1, &p->gl_seq, &p->gr_seq); STICK(0, &p->left, 0, p->left.r.lx, p->left.r.ly);
+        m = s2_buttons_seq(p->left.r.buttons, 1, 1, &p->gl_seq, &p->gr_seq); STICK(0, 0, &p->left, 0, p->left.r.lx, p->left.r.ly);
     } else if (p->right.have) {
-        m = s2_buttons_seq(p->right.r.buttons, 1, 1, &p->gl_seq, &p->gr_seq); STICK(0, &p->right, 0, p->right.r.rx, p->right.r.ry);   // sideways, its stick is the left stick
+        m = s2_buttons_seq(p->right.r.buttons, 1, 1, &p->gl_seq, &p->gr_seq); STICK(0, 1, &p->right, 0, p->right.r.rx, p->right.r.ry);   // sideways, its stick is the left stick
     } else return 0;
 #undef STICK
     *buttons = m;
     return 1;
 }
 
-// The pad's Home, A and B as raw buttons of its controllers (the Home hold-to-quit prompt reads them, as it reads GameController's)
+// The pad's Home, Capture, A and B as raw buttons of its controllers (the Home hold-to-quit prompt and Capture screenshot hook read them)
 static inline int s2_pad_home(const s2_pad_state *p) { return ((p->pro.have ? p->pro.r.buttons : 0) | (p->left.have ? p->left.r.buttons : 0) | (p->right.have ? p->right.r.buttons : 0)) & S2_HOME ? 1 : 0; }
+static inline int s2_pad_capture(const s2_pad_state *p) { return ((p->pro.have ? p->pro.r.buttons : 0) | (p->left.have ? p->left.r.buttons : 0) | (p->right.have ? p->right.r.buttons : 0)) & S2_CAPTURE ? 1 : 0; }
 static inline void s2_pad_ab(const s2_pad_state *p, int *a, int *b) {
     uint32_t m = (p->pro.have ? p->pro.r.buttons : 0) | (p->right.have ? p->right.r.buttons : 0);   // A and B are on the right side (a left Joy-Con alone has none: the prompt also takes the keyboard)
     *a |= (m & S2_A) != 0; *b |= (m & S2_B) != 0;
@@ -512,7 +566,9 @@ static inline uint64_t s2_joy_buttons(uint32_t b, int right) {
     return m;
 }
 static inline void s2_joy_stick(const s2_dev *d, int right, int32_t out[2]) {
-    float x, y; s2_cal_apply(&d->cal[0], right ? d->r.rx : d->r.lx, right ? d->r.ry : d->r.ly, S2_DEADZONE, &x, &y);
+    float x, y;
+    s2_cal_apply_dead(&d->cal[0], right ? d->r.rx : d->r.lx, right ? d->r.ry : d->r.ly,
+                      stick_deadzone_for(right, s2_cal_default_dead(&d->cal[0])), &x, &y);
     out[0] = (int32_t)lrintf(x * DM_STICK_MAX); out[1] = (int32_t)lrintf(y * DM_STICK_MAX);
 }
 
@@ -551,8 +607,10 @@ static inline const s2_dev *s2_pad_motion_dev(const s2_pad_state *p, int want_ri
 // Measured on a right Joy-Con 2 held upright (stick on top, face toward the ceiling): raw x right, y forward, z up, and the gyro channels are right-handed rotations about the same
 // axes (tilting the top away: gyro x -83 degrees; turning left: gyro z +115; leaning the right side down: gyro y +104). So the pair's map is the identity for rotation and
 // the negated specific force for gravity. A Joy-Con held alone is turned a quarter turn about the up axis: the right one with its top to the player's left (the Pro Controller 1
-// map of motion_pro.h), the left one with its top to the right. The Pro Controller 2's frame matches the pair's (one ICM-42670-P, gyro shares the accelerometer's axes; NX2Apple
-// #1238 / seedds: the Pro 1 map it took before turned a forward tilt into a roll of about 50 degrees).
+// map of motion_pro.h), the left one with its top to the right. The Pro Controller 2's raw frame is the pair's (issue #2245, measured on one with Breath of the Wild on a Mac; NX2Apple
+// #1238 / seedds): flat and still its accelerometer read -164, -584, 4193 (z up), held in both hands with its top tipped up, -73, 3227, 2597 (+0.79 G on y, forward). That fixes y and
+// z, and so x, of a right-handed frame, and the gyro shares the accelerometer's axes (one ICM-42670-P chip), so it takes the pair's map. The Pro Controller 1's map it took before
+// turned that tilt into a roll of about 50 degrees.
 static const int8_t s2_map_pair[6] = {-1, -2, -3, 4, 5, 6};
 static const int8_t s2_map_right_alone[6] = {2, -1, -3, -5, 4, 6};
 static const int8_t s2_map_left_alone[6] = {-2, 1, -3, 5, -4, 6};
@@ -595,20 +653,21 @@ static inline int s2_turn_parse(const char *s) {
     return !*e && v >= 0 && v <= 7 ? (int)v : -1;
 }
 // Gyro rest offset: a Joy-Con 2 at rest reads about 1.3 degrees per second off. About a second of samples in which the gyro and accelerometer hardly vary is a controller lying or held
-// still; its mean is the offset (blended with the one before). An offset past 4 degrees per second is not taken: that is a slow turn, not rest.
+// still; its mean is the offset (blended with the one before). An offset past 4 degrees per second is not taken: that is a slow turn, not rest. need is the number of samples in
+// that second at the link's report rate (s2_clock_reports; 0: S2_REST_N, a second at 30 ms), read when a window starts.
 #define S2_REST_N 33
-typedef struct { int n, have; int32_t sum[3]; int16_t gmin[3], gmax[3], amin[3], amax[3]; float bias[3]; } s2_rest;
+typedef struct { int n, have, need, want; int32_t sum[3]; int16_t gmin[3], gmax[3], amin[3], amax[3]; float bias[3]; } s2_rest;
 static inline void s2_rest_update(s2_rest *r, const int16_t raw[6]) {
-    if (!r->n) for (int i = 0; i < 3; i++) { r->sum[i] = 0; r->gmin[i] = r->gmax[i] = raw[3 + i]; r->amin[i] = r->amax[i] = raw[i]; }
+    if (!r->n) { r->want = r->need > 0 ? r->need : S2_REST_N; for (int i = 0; i < 3; i++) { r->sum[i] = 0; r->gmin[i] = r->gmax[i] = raw[3 + i]; r->amin[i] = r->amax[i] = raw[i]; } }
     for (int i = 0; i < 3; i++) {
         r->sum[i] += raw[3 + i];
         if (raw[3 + i] < r->gmin[i]) r->gmin[i] = raw[3 + i]; if (raw[3 + i] > r->gmax[i]) r->gmax[i] = raw[3 + i];
         if (raw[i] < r->amin[i]) r->amin[i] = raw[i]; if (raw[i] > r->amax[i]) r->amax[i] = raw[i];
         if (r->gmax[i] - r->gmin[i] > 100 || r->amax[i] - r->amin[i] > 300) { r->n = 0; return; }   // moving: start the second again
     }
-    if (++r->n < S2_REST_N) return;
+    if (++r->n < r->want) return;
     r->n = 0;
-    float m[3]; for (int i = 0; i < 3; i++) { m[i] = (float)r->sum[i] / S2_REST_N; if (fabsf(m[i]) > 60.f) return; }
+    float m[3]; for (int i = 0; i < 3; i++) { m[i] = (float)r->sum[i] / r->want; if (fabsf(m[i]) > 60.f) return; }
     for (int i = 0; i < 3; i++) r->bias[i] = r->have ? 0.5f * r->bias[i] + 0.5f * m[i] : m[i];
     r->have = 1;
 }
@@ -629,28 +688,70 @@ static inline int s2_gyro_cal_parse(const uint8_t *d, size_t n, float off[3]) {
 // Controller 2's is not measured, so those wait for the rest offset (or the one remembered for the controller, pad_switch2_apple.m)
 static inline int s2_gyro_cal_usable(uint16_t pid) { return pid == 0x2066; }
 
-// Sample times from the controller's own clock (the report's first four bytes: milliseconds, +30 a report on a Mac's 30 ms connection interval, +60 or +90 when a report was
-// lost). Arrival times come in bursts (a few reports of a connection event at once), and a lost report leaves a gap that only the clock shows, so the sample time is the
-// previous one plus the clock's step, never later than the arrival and never more than S2_CLOCK_LAG_NS before it (the clocks drift apart slowly; a long silence or a clock
-// that went back starts over at the arrival). *lost is the number of reports the step skipped.
+// Sample times from the controller's own clock (the report's first four bytes: milliseconds, one connection interval a report: +30 on a Mac's default 30 ms interval, +15 on
+// the 15 ms one a low-latency connection gets, twice or three times that when a report was lost). Arrival times come in bursts (a few reports of a connection event at once),
+// and a lost report leaves a gap that only the clock shows, so a sample's time is its
+// controller time plus an anchor: about the smallest offset (arrival - controller time) seen, the reports that came with the least latency. The anchor rises by S2_CLOCK_DECAY
+// of the time passed, so the two clocks may drift apart (a controller clock running slow would otherwise put its samples ever further behind their arrival), and falls only on
+// S2_CLOCK_LOW_RUN reports in a row that arrived earlier than it predicts, to the later of their offsets: one report with an unusually short latency does not move it (it would
+// have set the anchor for a second per millisecond, the rise being 1 ms a second). A time is never later than the arrival (an early report waiting for its run takes its
+// arrival) nor more than S2_CLOCK_LAG_NS before it, and keeps at least half a report's step after the last where the arrival allows: a fall clamped against the last time would
+// put samples microseconds apart and lose the rotation integrated over them. That still happens to a burst read with a first report's anchor (connecting, the first report
+// late): those samples can only take their arrivals. A long silence or a clock that went back starts over at the arrival. *lost is the number of reports the step skipped,
+// counted in the link's own interval: the lower quartile of the last S2_CLOCK_WINDOW steps of at least S2_CLOCK_MIN_MS (S2_CLOCK_REPORT_MS until the first step). Taking the
+// lower quartile rather than the minimum follows an interval change within a window while ignoring occasional short bursts (host-timed side reports or link transitions) as well
+// as lost-report gaps.
 #define S2_CLOCK_LAG_NS 60000000ull
 #define S2_CLOCK_REPORT_MS 30u
-typedef struct { int have; uint32_t ms; uint64_t ns; } s2_clock;
+#define S2_CLOCK_MIN_MS 5u
+#define S2_CLOCK_WINDOW 16u
+#define S2_CLOCK_DECAY 0.001   // the anchor rises 1 ms a second: clocks up to 1000 ppm apart
+#define S2_CLOCK_LOW_RUN 2
+// dev: the controller's time unwrapped (ns since the first report); anchor: arrival - dev; low: the run's latest offset; iv: the report interval in milliseconds, 0 until the first step
+typedef struct {
+    int have; uint32_t ms; uint64_t ns, dev; int64_t anchor, low; unsigned low_n;
+    uint32_t iv, win[S2_CLOCK_WINDOW]; unsigned win_n, win_i;
+} s2_clock;
+static inline uint32_t s2_clock_interval(const s2_clock *c) { return c->iv ? c->iv : S2_CLOCK_REPORT_MS; }
+static inline void s2_clock_learn(s2_clock *c, uint32_t step) {
+    if (step < S2_CLOCK_MIN_MS) return;
+    c->win[c->win_i] = step; c->win_i = (c->win_i + 1) % S2_CLOCK_WINDOW;
+    if (c->win_n < S2_CLOCK_WINDOW) c->win_n++;
+    uint32_t s[S2_CLOCK_WINDOW];
+    for (unsigned i = 0; i < c->win_n; i++) {
+        uint32_t v = c->win[i]; unsigned j = i;
+        while (j > 0 && s[j - 1] > v) { s[j] = s[j - 1]; j--; }
+        s[j] = v;
+    }
+    c->iv = s[c->win_n / 4];
+}
 static inline uint64_t s2_clock_sample(s2_clock *c, uint32_t ms, uint64_t arrival, unsigned *lost) {
     uint32_t step = ms - c->ms; uint64_t t;
     if (lost) *lost = 0;
-    if (!c->have || step > 1000u) t = arrival;   // the first report, a second or more of silence, or the clock went back (a huge unsigned step)
+    if (!c->have || step > 1000u) { c->dev = 0; c->anchor = (int64_t)arrival; c->low_n = 0; t = arrival; }   // the first report, a second or more of silence, or the clock went back (a huge unsigned step)
     else {
-        t = c->ns + (uint64_t)step * 1000000ull;
-        if (t <= c->ns) t = c->ns + 1000;   // the same millisecond as the last: still after it
+        uint64_t step_ns = (uint64_t)step * 1000000ull; c->dev += step_ns;
+        int64_t off = (int64_t)(arrival - c->dev), rise = c->anchor + (int64_t)((double)step_ns * S2_CLOCK_DECAY);
+        if (off < c->anchor) {   // earlier than the anchor predicts
+            int64_t later = c->low_n && c->low > off ? c->low : off;
+            c->low = off;
+            if (++c->low_n >= S2_CLOCK_LOW_RUN) { c->anchor = later; c->low_n = 0; }
+        } else { c->low_n = 0; c->anchor = off < rise ? off : rise; }
+        if ((int64_t)arrival - (c->anchor + (int64_t)c->dev) > (int64_t)S2_CLOCK_LAG_NS) c->anchor = off - (int64_t)S2_CLOCK_LAG_NS;
+        t = (uint64_t)(c->anchor + (int64_t)c->dev);
         if (t > arrival) t = arrival;
-        if (arrival - t > S2_CLOCK_LAG_NS) t = arrival - S2_CLOCK_LAG_NS;
-        if (t <= c->ns) t = c->ns + 1000;
-        if (lost && step > S2_CLOCK_REPORT_MS + S2_CLOCK_REPORT_MS / 2) *lost = (step + S2_CLOCK_REPORT_MS / 2) / S2_CLOCK_REPORT_MS - 1;
+        uint64_t floor = c->ns + step_ns / 2;   // half a step after the last, where the arrival allows
+        if (t < floor) t = floor < arrival ? floor : arrival;
+        if (t <= c->ns) t = c->ns + 1000;   // the same millisecond as the last, or a burst: still after it
+        s2_clock_learn(c, step);
+        uint32_t iv = s2_clock_interval(c);
+        if (lost && step > iv + iv / 2) *lost = (step + iv / 2) / iv - 1;
     }
     c->have = 1; c->ms = ms; c->ns = t;
     return t;
 }
+// The number of reports in a span of ms milliseconds at the link's interval, at least 1
+static inline unsigned s2_clock_reports(const s2_clock *c, uint32_t ms) { uint32_t iv = s2_clock_interval(c); return ms / iv ? ms / iv : 1; }
 // bias: the gyro offset in counts (s2_rest.bias), NULL for none
 static inline void s2_motion(const int16_t raw[6], const int8_t map[6], const float *bias, float gyro_scale, float acc[3], float rot[3]) {
     for (int i = 0; i < 6; i++) {
