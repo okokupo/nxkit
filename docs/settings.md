@@ -196,7 +196,7 @@ Which button the Pro Controller 2's left / right back button (GL / GR) triggers.
 
 ### Pro Controller as a sideways Joy-Con
 
-Off by default. On (Left or Right), an ordinary iOS controller (Pro Controller 2, Backbone, …) plays as a sideways Joy-Con, for games that need one (Super Mario Party Jamboree). When the controller's own motion works it drives the Joy-Con's sensors; otherwise the phone's gyroscope stands in.
+Off by default. On (Left or Right), an ordinary iOS controller (Pro Controller 2, Backbone, …) plays as a sideways Joy-Con, for games that need one (Super Mario Party Jamboree). When the controller's own motion works it drives the Joy-Con's sensors; otherwise the phone's gyroscope stands in. Either way the motion goes in turned a quarter turn into the sideways Joy-Con's own frame, the frame a real one reports in.
 
 ## Performance
 

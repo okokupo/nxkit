@@ -161,7 +161,10 @@ static void motion_start(void) {
 // DM_PHONE_MOTION: auto (default) while no controller supplies fresh gyro data (a DualSense held apart from the phone uses its own, motion_apple.h), 1 always, 0 never.
 // DM_MOTION=0 (all live motion off; the NSP script's --no-motion builds it in) never starts device motion.
 // Which player holds a lone GCController Joy-Con and which side it is (0 left, 1 right), -1 with none: written by
-// read_pad / pads_slotted on the main thread, read by the motion queue (run15: the phone's gyro feeds that Joy-Con's sensor)
+// read_pad / pads_slotted on the main thread, read by the motion queue (run15: the phone's gyro feeds that Joy-Con's sensor).
+// A full-key pad playing a sideways Joy-Con (the mirror below) marks its seat with JOY_SEAT_MIRROR: that seat's samples, the pad's own
+// and the phone's, take the sideways Joy-Con's turn (pro_joy_turn)
+#define JOY_SEAT_MIRROR 2
 static _Atomic int g_joy_seat_side[DM_PLAYERS] = {[0 ... DM_PLAYERS - 1] = -1};
 // run17: a normal iOS pad (Pro Controller 2, Backbone, ...) also plays as one sideways Joy-Con (DM_PRO_AS_JOY=left/right):
 // the game's JoyLeft / JoyRight view rides the same dm_joy layer, and the pad's own motion drives that seat's sensor
@@ -172,6 +175,16 @@ static void pro_joy_motion_mirror(const float acc[3], const float rot[3]);
 static int pro_as_joy_side(void) {      // -1 off, else the side it plays as (0 left, 1 right). run19: re-read every call — the cached-at-launch value
     const char *e = getenv("DM_PRO_AS_JOY");   // is what made the startup-screen toggle feel dead (a toggle changed mid-game never took hold)
     return e && !strcmp(e, "left") ? 0 : e && !strcmp(e, "right") ? 1 : -1;
+}
+// The turn a mirrored seat's sample takes into the sideways Joy-Con's own frame (s2_joy_turn, switch2_proto.h): DM_SW2_MOTION_TURN's, else the seat's own —
+// the rule the Switch 2 transport's Pro Controller 2 takes (pad_switch2_apple.m's read, run20 / run21). The game reads the seat as a Joy-Con turned
+// a quarter about the vertical, whatever feeds it. Re-read every call, as pro_as_joy_side is
+static int pro_joy_turn(int side, int *setting) { *setting = s2_turn_parse(getenv("DM_SW2_MOTION_TURN")); return s2_joy_turn(side, *setting); }
+// The turn in force is logged once per player while its seat and turn stay the same (the transport's line of run21: the log says which way a seat's motion was fed)
+static void pro_joy_turn_log(int p, int side, int turn, int setting) {
+    static _Atomic int logged[DM_PLAYERS];
+    int code = 1 + (side << 4) + turn;
+    if (atomic_exchange(&logged[p], code) != code) LOG("controller as %s Joy-Con: motion turn %d (DM_SW2_MOTION_TURN=%d)", side ? "right" : "left", turn, setting);
 }
 // run20: the rail bits a mirrored pad adds to its buttons as a sideways Joy-Con (DM_PRO_AS_JOY=left / right: side 0 / 1). A lone Joy-Con has no L or R: its two rail keys are SL and
 // SR (NpadButton 24..27), and a game's "L + R" from one is their pair — Super Mario Party Jamboree's title screen took neither from the mirror while it reported L and R on their own (run19).
@@ -194,7 +207,12 @@ static void pro_joy_motion_mirror(const float acc[3], const float rot[3]) {
     int p = atomic_load(&g_pro_joy_player);
     if (p < 0 || p >= DM_PLAYERS) return;
     atomic_store(&g_pro_motion_live, 1);
-    dm_motion_set_joy(p, side, acc, rot, now_ns());
+    // Turned about the face normal into the sideways Joy-Con's own frame, as the transport's Pro Controller 2 is (pad_switch2_apple.m's read): the sample is
+    // in the pad's own frame (x right, y forward, z up), and fed as it was (until 2026-12-08) the seat would read the pad's left and right as fore and aft,
+    // as the transport's did before run20 (Jamboree: pressing the pad's left and right edges sped up and slowed down, tipping its near and far edges steered)
+    int setting, k = pro_joy_turn(side, &setting); pro_joy_turn_log(p, side, k, setting);
+    float jacc[3], jrot[3]; s2_turn_z(acc, k, jacc); s2_turn_z(rot, k, jrot);
+    dm_motion_set_joy(p, side, jacc, jrot, now_ns());
 }
 
 // Which frame the samples come in: on iOS 27 and later the pad view (full screen, over the picture) is the motion body (CMMotionManager.deviceMotionBody), so Core Motion delivers
@@ -225,10 +243,15 @@ static void phone_motion_start(UIView *body) {
         // phone samples, so a game reading the JoyLeft / JoyRight handle sees live motion, not a sensor lying flat
         // (the seat a pad mirrors its own motion into, run17, is that pad's own: the phone steps aside there only)
         for (int p = 0; p < DM_PLAYERS; p++) {
-            int side = atomic_load(&g_joy_seat_side[p]);
-            if (side < 0) continue;
+            int seat = atomic_load(&g_joy_seat_side[p]);
+            if (seat < 0) continue;
             if (atomic_load(&g_pro_motion_live) && p == atomic_load(&g_pro_joy_player)) continue;
-            dm_motion_set_joy(p, side, as, ws, now_ns());
+            int side = seat & 1;
+            if (seat & JOY_SEAT_MIRROR) {   // a mirrored seat takes the phone's sample turned into the sideways Joy-Con's own frame, as it takes its pad's own: the
+                float ta[3], tw[3]; int setting, k = pro_joy_turn(side, &setting); pro_joy_turn_log(p, side, k, setting);   // picture's frame (x right, y forward, z up) is a flat pad's
+                s2_turn_z(as, k, ta); s2_turn_z(ws, k, tw);
+                dm_motion_set_joy(p, side, ta, tw, now_ns());
+            } else dm_motion_set_joy(p, side, as, ws, now_ns());
         }
     }];
 }
@@ -1209,7 +1232,7 @@ static void read_pad(GCController *c) {
             dm_haptics_apple_controller(p, c);
             dm_joy_attach(p, 1u << js);
             dm_joy_set(p, js, (m & 0xffffull) | pro_joy_rail(m, js), axis(g.leftThumbstick.xAxis.value), axis(g.leftThumbstick.yAxis.value));   // run20: L / R also on this side's SL / SR
-            atomic_store(&g_joy_seat_side[p], js);
+            atomic_store(&g_joy_seat_side[p], js | JOY_SEAT_MIRROR);   // marked: this seat's samples take the sideways Joy-Con's turn
             atomic_store(&g_pro_joy_player, p);
         }
         return;
@@ -1578,7 +1601,7 @@ static void s2pad_read(s2_pad *d) {
         // the game's JoyLeft / JoyRight vibration handles resolve to this player and reach the pad over Bluetooth.
         dm_joy_attach(p, 1u << js);
         dm_joy_set(p, js, (m & 0xffffull) | pro_joy_rail(m, js), st[0], st[1]);   // run20: L / R also on this side's SL / SR
-        atomic_store(&g_joy_seat_side[p], js);
+        atomic_store(&g_joy_seat_side[p], js | JOY_SEAT_MIRROR);   // marked: this seat's samples take the sideways Joy-Con's turn (the phone's too, while DM_SW2_MOTION is off)
         atomic_store(&g_pro_joy_player, p);
         const char *me = getenv("DM_SW2_MOTION");   // the seat's sensor rides the pad's own gyro (pad_switch2_apple.m's report) only while that is on;
         atomic_store(&g_pro_motion_live, !me || atoi(me));   // with it off the phone's gyro keeps the seat fed instead

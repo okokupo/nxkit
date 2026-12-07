@@ -8,8 +8,9 @@
 #include "dm_input.h"
 
 // A pad that also plays as a sideways Joy-Con (DmGamepad.m, run17) mirrors its controller motion into that Joy seat:
-// the iOS front end installs this hook when it starts; unset it stays a no-op (the Mac front end). The mirror is live
-// motion in the controller's own frame, the same totals dm_motion_set hands the player seat. Declared before
+// the iOS front end installs this hook when it starts; unset it stays a no-op (the Mac front end). The hook gets live
+// motion in the controller's own frame, the same totals dm_motion_set hands the player seat, and turns it into the sideways
+// Joy-Con's own frame (DmGamepad.m pro_joy_motion_mirror). Declared before
 // dm_motion_attach, which calls it (run17's cloud build failed on the use before declaration).
 static void (*g_motion_joy_mirror)(const float acc[3], const float rot[3]);
 static inline void dm_motion_set_joy_mirror(void (*f)(const float acc[3], const float rot[3])) { g_motion_joy_mirror = f; }
