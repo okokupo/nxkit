@@ -148,6 +148,7 @@ private struct LauncherView: View {
         }
         .onChange(of: m.values["DM_NETWORK"] ?? "") { _, _ in LanPlay.follow(m) }
         .onChange(of: m.values["DM_ROTATION"]) { _, v in if let v { dm_rotation_set(v) } }
+        .onChange(of: m.values["DM_SW2"]) { _, v in if let v { dm_switch2_live(v) } }   // the Switch 2 controllers switch starts or stops the scan as it is turned (DmGamepad.m dm_switch2_live), not at Play
     }
 
     private func refreshCloudSaves() {

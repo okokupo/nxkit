@@ -112,6 +112,7 @@ s2_pad *dm_switch2_pads(void) { return NULL; }
 void dm_switch2_rumble(const dm_haptic_state *state) { (void)state; }
 void dm_switch2_motion_live(int on) { (void)on; }   // front_ios.m's live DM_SW2_MOTION setting (pad_switch2_apple.m)
 void dm_switch2_paddle_live(const char *env, const char *value) { (void)env; (void)value; }   // GameMenu.swift / front_ios.m: a back paddle slot changed (pad_switch2_apple.m)
+void dm_switch2_stop(void) {}   // DmGamepad.m dm_switch2_live: the startup screen's Switch 2 controllers switch was turned off (pad_switch2_apple.m)
 void dm_d3_flags_write(void) {}   // front_ios.m's live DM_CHEAT_* / DM_SEASON_* settings: no guest runs here, so there is no flag table (loader.c's non-D3 build has the same empty body)
 
 int front_ios_boot_ok(void) { return 1; }

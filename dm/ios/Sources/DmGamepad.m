@@ -1289,6 +1289,7 @@ static void npad_name(int p, char *out, size_t cap) { uint32_t id = dm_player_np
 // iOS cannot give the transport this device's Bluetooth address, so a controller is used without bonding: hold Sync on it after each start of the game
 static const dm_switch2_front g_s2front;
 static int g_s2_off;   // the app is in the background or resigning: no Switch 2 input reaches the game
+static BOOL g_s2_once;   // dm_switch2_ensure_started ran (the transport is up, or stayed off for want of the Info.plist's Bluetooth usage description): until the Switch 2 controllers switch is turned off (dm_switch2_live)
 static void pads_start(void) {
     stick_deadzone_env_reset();   // Play applied the settings just now, so the deadzone rows' choices count from here: the cache (stick_deadzone.h) may have been filled before that, in the launcher's phase — a Switch 2 pad connected there decodes its reports (s2pad_read → s2_pad_input) — and nothing dropped it
     const char *e = getenv("DM_PAD_MERGE"); g_merge = e && atoi(e);
@@ -1322,17 +1323,25 @@ void dm_pad_deadzone_refresh(void) {   // the in-game menu's deadzone rows (fron
     stick_deadzone_env_reset();
 }
 void dm_switch2_ensure_started(void) {
-    static BOOL once = NO;
-    if (once) return;
+    if (g_s2_once) return;
     const char *e = getenv("DM_SW2");
     if (!e || !atoi(e)) {   // the launcher hasn't applied settings yet: fall back to the toggle's saved value (UserDefaults "launcher.DM_SW2", written on every change)
         id v = [NSUserDefaults.standardUserDefaults objectForKey:@"launcher.DM_SW2"];
-        if (v && [v boolValue]) setenv("DM_SW2", "1", 1); else return;   // off (or unset): leave once unset so the game-time call can start it after the launcher applies
+        if (v && [v boolValue]) setenv("DM_SW2", "1", 1); else return;   // off (or unset): leave g_s2_once unset so the game-time call can start it after the launcher applies
     }
-    once = YES;
+    g_s2_once = YES;
     const char *m = getenv("DM_PAD_MERGE"); g_merge = m && atoi(m);
     m = getenv("DM_PAD_PRESS_TO_JOIN"); g_press_to_join = !g_merge && m && atoi(m);
     if (dm_switch2_start(&g_s2front)) LOG("front end: Switch 2 controllers: hold Sync on one to use it (no bonding on iOS: again after each start)");
+}
+// The startup screen's Switch 2 controllers switch (DM_SW2) was turned on or off (Launcher.swift, after setLive saved the choice and put it in the environment): on starts the
+// transport at once, as the screen's appear does; off stops the scan and disconnects every Switch 2 controller — each leaves its player and its rumble sink as after a disconnect
+// (dm_switch2_stop, pad_switch2_apple.m) — and releases the latch, so turning it on again starts afresh. Only the startup screen calls it, and it is gone by the time the game runs
+// (front_ios.m dismisses it before startGame), so nothing here meets a running game
+void dm_switch2_live(const char *value) {
+    if (value && atoi(value)) { dm_switch2_ensure_started(); return; }
+    g_s2_once = NO;
+    dm_switch2_stop();
 }
 static BOOL merge_pads_left(GCController *gone) {
     if (dm_switch2_pads()) return YES;

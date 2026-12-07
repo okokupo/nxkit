@@ -142,6 +142,10 @@ static s2_pad *s2_pad_for(uint16_t pid) {   // a Joy-Con joins a pad that has th
         } else { s2_sync_sides(p); if (g_front.read) g_front.read(p); }
     }
 }
+- (void)stop {   // dm_switch2_stop (the iOS startup screen's Switch 2 controllers switch was turned off): its pad leaves at once, as after a lost link, and nothing this link still says is acted on — the link itself ends with cancelPeripheralConnection
+    _peripheral.delegate = nil; _pending = NO; _cb = nil;
+    [self teardown];
+}
 // ---- commands: one in flight (the controller has one reply channel) ----
 - (void)send:(uint8_t)cmd sub:(uint8_t)sub payload:(const uint8_t *)pl len:(size_t)n done:(void (^)(NSData *))done {
     S2Command *c = [S2Command new]; c.cmd = cmd; c.sub = sub; c.payload = [NSData dataWithBytes:pl length:n]; c.done = done;
@@ -535,6 +539,7 @@ static void s2_session_closed(S2Session *s) { [s teardown]; [g_sessions removeOb
     LOG("[sw2] Switch 2 controllers: press a button on a paired one; to pair one, hold its Sync button until the player lights sweep");
 }
 - (void)centralManagerDidUpdateState:(CBCentralManager *)c {
+    if (c != g_central) return;   // a client dm_switch2_stop let go of: what it still reports changes nothing
     if (c.state == CBManagerStatePoweredOn) {
 #if TARGET_OS_OSX
         static BOOL asked;
@@ -565,6 +570,7 @@ static void s2_session_closed(S2Session *s) { [s teardown]; [g_sessions removeOb
     else if (c.state == CBManagerStatePoweredOff) LOG("[sw2] Bluetooth is off");
 }
 - (void)centralManager:(CBCentralManager *)c didDiscoverPeripheral:(CBPeripheral *)p advertisementData:(NSDictionary<NSString *, id> *)ad RSSI:(NSNumber *)rssi {
+    if (c != g_central) return;
     NSData *d = ad[CBAdvertisementDataManufacturerDataKey];
     if (d.length < 18 || s2_u16(d.bytes) != S2_COMPANY_ID || g_sessions[p.identifier]) return;
     if (!_tried) { _tried = [NSMutableDictionary new]; _told = [NSMutableSet new]; }
@@ -593,18 +599,21 @@ static void s2_session_closed(S2Session *s) { [s teardown]; [g_sessions removeOb
     NSDictionary *opts = nil;   // untested with this private option on iOS
 #endif
     [c connectPeripheral:p options:opts];
-    NSUUID *id = p.identifier; __weak CBCentralManager *wc = c;
+    NSUUID *id = p.identifier; __weak CBCentralManager *wc = c; __weak S2Session *ws = s;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        S2Session *t = g_sessions[id];
-        if (t && t.peripheral.state != CBPeripheralStateConnected) { LOG("[sw2] connecting timed out"); [wc cancelPeripheralConnection:t.peripheral]; s2_session_closed(t); }
+        S2Session *own = ws, *t = g_sessions[id];   // own: the session this timer was made for, if dm_switch2_stop has not let it go since
+        if (!own || t != own) return;   // a newer session may have taken the controller meanwhile: it has a timer of its own
+        if (own.peripheral.state != CBPeripheralStateConnected) { LOG("[sw2] connecting timed out"); [wc cancelPeripheralConnection:own.peripheral]; s2_session_closed(own); }
     });
 }
-- (void)centralManager:(CBCentralManager *)c didConnectPeripheral:(CBPeripheral *)p { [g_sessions[p.identifier] begin]; }
+- (void)centralManager:(CBCentralManager *)c didConnectPeripheral:(CBPeripheral *)p { if (c != g_central) return; [g_sessions[p.identifier] begin]; }
 - (void)centralManager:(CBCentralManager *)c didFailToConnectPeripheral:(CBPeripheral *)p error:(NSError *)e {
+    if (c != g_central) return;
     LOG("[sw2] connect failed: %s", e.localizedDescription.UTF8String ?: "unknown");
     S2Session *s = g_sessions[p.identifier]; if (s) s2_session_closed(s);
 }
 - (void)centralManager:(CBCentralManager *)c didDisconnectPeripheral:(CBPeripheral *)p error:(NSError *)e {
+    if (c != g_central) return;
     S2Session *s = g_sessions[p.identifier]; if (!s) return;
     LOG("[sw2] %s disconnected%s%s", s2_kind(s.pid), e ? ": " : "", e ? e.localizedDescription.UTF8String : "");
     s2_session_closed(s);
@@ -687,4 +696,19 @@ int dm_switch2_start(const dm_switch2_front *front) {
     if (e && sscanf(e, "%x%c%x%c%x%c%x%c%x%c%x", &v[0], &sep, &v[1], &sep, &v[2], &sep, &v[3], &sep, &v[4], &sep, &v[5]) == 11) { for (int i = 0; i < 6; i++) g_host[i] = (uint8_t)v[5 - i]; g_host_known = 1; }
     s2_central_start();   // the main queue: the pad callbacks run where the front end's do. On the Mac this Mac's address is read once Bluetooth is allowed (centralManagerDidUpdateState)
     return 1;
+}
+
+// The iOS startup screen's Switch 2 controllers switch was turned off (DmGamepad.m dm_switch2_live; the Mac front end has no such switch and never calls it): the scan stops, every
+// controller disconnects — its pad is torn down as a lost link tears it down (detach: its player and its rumble sink go free) — and the Bluetooth client and its delegate go, as with the
+// setting off from the start. The next dm_switch2_start makes new ones. On the main queue, as everything here
+void dm_switch2_stop(void) {
+    if (!g_central) return;
+    [g_central stopScan];
+    NSArray<S2Session *> *held = g_sessions.allValues;
+    [g_sessions removeAllObjects];   // no callback of the old client reaches a session from here
+    unsigned n = 0, c = 0;
+    for (S2Session *s in held) { if (s.live) n++; else c++; [s stop]; [g_central cancelPeripheralConnection:s.peripheral]; }
+    g_central = nil; g_delegate = nil;
+    s2_rumble_timer();   // no session is live now: the rumble tick stops
+    LOG("[sw2] Switch 2 controllers are off: the scan is stopped and %u controller%s let go (%u connected, %u still connecting)", n + c, n + c == 1 ? "" : "s", n, c);
 }

@@ -17,6 +17,7 @@ void dm_gamepad_pro_joy_reset(void);   // DmGamepad.m: the mirror toggle changed
 void dm_pad_deadzone_refresh(void);   // DmGamepad.m: the deadzone rows changed while the game runs — drops the stick_deadzone cache of the file that reads it
 bool dm_setting_live(const char *env, const char *value);   // front_ios.m: value NULL asks whether the running game takes env at once; otherwise applies it
 void dm_switch2_ensure_started(void);   // DmGamepad.m: starts the Switch 2 BLE transport once; the launcher calls it so a pad pairs before the game starts
+void dm_switch2_live(const char *value);   // DmGamepad.m: the startup screen's Switch 2 controllers switch (DM_SW2) was turned on or off — the transport starts at once, or stops and disconnects every controller
 
 // Switch 2 test view (Launcher.swift): a flat pad snapshot so Swift needs no C struct access
 typedef struct dm_s2_test_row { unsigned pid, buttons, caps; unsigned short lx, ly, rx, ry, battery_mv; } dm_s2_test_row;
