@@ -1348,7 +1348,8 @@ void dm_pad_deadzone_refresh(void) {   // the in-game menu's deadzone rows (fron
 void dm_switch2_ensure_started(void) {
     if (g_s2_once) return;
     const char *e = getenv("DM_SW2");
-    if (!e || !atoi(e)) {   // the launcher hasn't applied settings yet: fall back to the toggle's saved value (UserDefaults "launcher.DM_SW2", written on every change)
+    if (e && !atoi(e)) return;   // an explicit off stands at game time (Play's apply, or a value an env file or the launch fixed): the saved choice does not turn it back on (DM_SAVED_CHOICES=0 leaves an old "1" saved; a fixed 0 met it too)
+    if (!e) {   // the launcher hasn't applied settings yet: fall back to the toggle's saved value (UserDefaults "launcher.DM_SW2", written on every change)
         id v = [NSUserDefaults.standardUserDefaults objectForKey:@"launcher.DM_SW2"];
         if (v && [v boolValue]) setenv("DM_SW2", "1", 1); else return;   // off (or unset): leave g_s2_once unset so the game-time call can start it after the launcher applies
     }
