@@ -22,6 +22,8 @@ NXNATIVE_REF = os.environ.get('NXNATIVE_REF', 'bbb8b7acfe47ffcca7bf392c3e2129123
 CONFIG = HERE / 'nxkit.local.json'     # home folder, repository and kit password (never committed: see .gitignore)
 APP = 'Payload/DmIOS.app/'             # the app folder inside the IPA (dm/ios/tools/build_ipa.sh)
 SYSDATA = APP + 'dm/sysdata/'          # system data archives from the player's own firmware (nxkit.py sysdata; the host's hle_fs.c mounts them, patch 0023)
+DEFAULT_LANG = 'zh-Hans'   # the language looked for first when --language is not given: a game that has Simplified Chinese (listed in its control data, or shipped unlisted and named in TITLE_LANGUAGES) is packed in it (2026-12-08, Chen: Chinese by default)
+TITLE_LANGUAGES = {'01002CD00A51C000': ('zh-Hans',)}   # languages a game ships but does not list (its RomFS holds the language file): Baba Is You, Data/Languages/lang_zhcn.txt
 NEEDS_MAC = {   # what profile_guess.py shader_sources reports → why the build boots the game on a Mac
     'glslc_capture': 'it compiles shaders at run time, which the build captures by booting the game on a Mac GPU',
     'vk_capture': 'it generates Vulkan shaders at run time, which the build captures by booting the game on a Mac',
@@ -83,7 +85,10 @@ def checkout(home, ref=None):
         cur = run(['git', '-C', repo, 'remote', 'get-url', 'origin'], capture_output=True, text=True).stdout.strip()
         if cur != url: run(['git', '-C', repo, 'remote', 'set-url', 'origin', url])   # nxkit-d3: switching between seedds and a local/merged-tree source
     run(['git', '-C', repo, 'config', 'core.autocrlf', 'false']); run(['git', '-C', repo, 'config', 'core.eol', 'lf'])
-    run(['git', '-C', repo, 'fetch', '-q', 'origin'])
+    try:
+        run(['git', '-C', repo, 'fetch', '-q', 'origin'])
+    except Exception:
+        say('git fetch failed (offline?); continuing with the local clone')
     ref = ref or NXNATIVE_REF
     run(['git', '-C', repo, 'reset', '-q', '--hard', 'origin/main' if ref == 'main' else ref])   # also drops chain_header's rewrite of dm/gfx/nvn/dmsh_chain.h from the last build
     commit = run(['git', '-C', repo, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
@@ -109,11 +114,24 @@ def load_nxnative(repo):
         def build_nx_extract(repo, work, logs, env):   # the same build as B.build_nx_extract; the executable is nx_extract.exe on Windows
             nx = work / 'tools/nx_extract/nx_extract.exe'
             with tempfile.TemporaryDirectory(prefix='nx_extract_') as t:
-                B.run(['dotnet', 'build', repo / 'dm/tools/nx_extract', '-c', 'Release', '-o', t, '-v', 'quiet', '-nologo'], logs / 'nx_extract_build.log', env=env)
+                B.run(['dotnet', 'build', repo / 'dm/tools/nx_extract', '-c', 'Release', '-o', t, '-v', 'quiet', '-nologo', '-p:TargetFramework=net8.0', '-p:UseSharedCompilation=false'], logs / 'nx_extract_build.log', env=dict(env, MSBUILDDISABLENODEREUSE='1'))   # no MSBuild node / compiler server left behind: proc_group.py on Windows cannot stop what a command started   # laptop has SDK 8 only; the csproj targets net10 — force net8 (simple tool, no net10-only APIs; fall back to installing .NET 10 SDK if compile fails)
                 if not (Path(t) / 'nx_extract.exe').exists(): raise B.BuildError(f'nx_extract built without an executable (see {logs / "nx_extract_build.log"})')
                 B.rmtree(nx.parent); shutil.copytree(t, nx.parent)
             return nx
         B.build_nx_extract = build_nx_extract
+
+        def find_nx_extract(repo, env, work=None, logs=None):   # Windows: the committed nx_extract is a Linux/macOS NativeAOT binary; dotnet-build nx_extract.exe from the same in-repo source (.NET 10 SDK installed 2026-11-22; the --source-sha guard is skipped here, safe because we build from the current source ourselves)
+            work = work or repo.parent / 'nx_extract_win_build'
+            logs = logs or work
+            work.mkdir(parents=True, exist_ok=True); logs.mkdir(parents=True, exist_ok=True)
+            t = work / 'nx_extract_src_win'
+            B.rmtree(t); shutil.copytree(repo / 'dm/tools/nx_extract', t)
+            cs = t / 'nx_extract.csproj'
+            out = work / 'net10out'
+            B.run(['dotnet', 'build', str(cs), '-c', 'Release', '-o', str(out), '-v', 'quiet', '-nologo', '-p:UseSharedCompilation=false'], logs / 'nx_extract_build.log', env=dict(env, MSBUILDDISABLENODEREUSE='1'))   # as above
+            return out / 'nx_extract.exe'
+        B.find_nx_extract = find_nx_extract
+        B.find_nx_extract = find_nx_extract
     return B, gamemod, pg, nacp
 
 
@@ -167,6 +185,26 @@ def decrypt(src, dst, password):
 
 
 # ---- PC: prepare the build kit ----
+def packed_language(app, want, asked, have):
+    """The language to pack and the ones the kit's control data must list. app: the base title ID; want: --language's code (en-US when none was given); asked: --language was given;
+    have: the languages control.nacp lists. Without --language a game that has Simplified Chinese (listed, or shipped unlisted and named in TITLE_LANGUAGES) is packed in it.
+    A language TITLE_LANGUAGES adds has to be listed in the kit's control data as well: the cloud's launcher settings offer what that file lists and would replace the default
+    with the game's first language otherwise (dm/games/settings.py; build_ipa.sh "packing $LD, its first")"""
+    extra = [c for c in TITLE_LANGUAGES.get(f'{app:016X}', ()) if c not in have]
+    if not asked and DEFAULT_LANG in have + extra: want = DEFAULT_LANG
+    return want, extra
+
+
+def list_languages(path, codes, languages):
+    """Set the bits of these language codes in a control.nacp's SupportedLanguageFlag (u32 at 0x302C, one bit per language in the LANGUAGES order)"""
+    p = Path(path); b = bytearray(p.read_bytes())
+    if len(b) < 0x3030: raise KitError(f'{p} is too short to hold SupportedLanguageFlag')
+    f = struct.unpack_from('<I', b, 0x302C)[0]
+    f |= sum(1 << i for i, (c, _) in enumerate(languages) if c in codes)
+    struct.pack_into('<I', b, 0x302C, f)
+    p.write_bytes(b)
+
+
 def prepare(repo, commit, nsp_dir, keys, kit_zip, package=None, app_name=None, language=None, bundle_id=None, show_fps=True):
     """nxnative's main() (scripts/build_ipa_from_nsp.py) up to the first step that needs a Mac, then the kit. Returns the merge info (also saved as <id>_build/nxkit.json)"""
     B, gamemod, pg, nacp = load_nxnative(repo)
@@ -188,7 +226,9 @@ def prepare(repo, commit, nsp_dir, keys, kit_zip, package=None, app_name=None, l
             app, fam = B.scan_nsps(nsp_dir, packages.contents)
             packages.check_keys(fam)
     if not dump:
-        nsp_local = Path(os.environ['NXKIT_NSP_LOCAL']) if os.environ.get('NXKIT_NSP_LOCAL') else kit_zip   # nxkit-d3: decompressed NSPs land on local disk (the SMB share is too slow to write back), rolling-deleted after their extract stages; NXKIT_NSP_LOCAL reuses a previous run's NSPs across restarts
+        nsp_local = Path(os.environ['NXKIT_NSP_LOCAL']) if os.environ.get('NXKIT_NSP_LOCAL') else kit_zip.with_name(kit_zip.stem + '-nsz')   # nxkit-d3: decompressed NSPs land on local disk (the SMB share is too slow to write back), rolling-deleted after their extract stages; NXKIT_NSP_LOCAL reuses a previous run's NSPs across restarts. 2026-12-07: a sibling folder, not kit_zip itself (decompress_nsz makes <work>/nsp and <work>/logs; a folder named kit-<tag>.zip made [5/6] fail with PermissionError)
+    if os.environ.get('NXKIT_SKIP_AOC'):   # nxkit-d3: also skip the DLC decompress (see the aoc stage below)
+        fam['dlc'] = []
     fam = B.decompress_nsz(nsp_dir, app, fam, keys, env, work=nsp_local)
     g = gamemod.by_title(app)
     alias = None if g else B.same_build(nsp_dir, app, fam, keys, repo, env)
@@ -236,7 +276,7 @@ def prepare(repo, commit, nsp_dir, keys, kit_zip, package=None, app_name=None, l
 
     B.PROG.plan(5 + len(versions))
     B.PROG.stage('build nx_extract')
-    nx = B.find_nx_extract(repo, env)   # nxkit-d3: the Route B tree ships nx_extract as a committed native binary (no .NET build; find_nx_extract verifies its --source-sha against the in-repo sources)
+    nx = (B.find_nx_extract(repo, env, work, logs) if os.name == 'nt' else B.find_nx_extract(repo, env))   # nxkit-d3: Route B ships a committed native binary (sha-verified); Windows has no binary so it dotnet-builds nx_extract.exe instead
     B.PROG.end()
     dirs = {}
     for v in versions:
@@ -268,7 +308,10 @@ def prepare(repo, commit, nsp_dir, keys, kit_zip, package=None, app_name=None, l
     if mac: raise KitError(f'this game can\'t be built without a real Mac: {"; ".join(mac)}')
     if gfx == 'gl': raise KitError('OpenGL games are not supported by nxkit yet (their GLSL is spread over the RomFS and main)')
 
-    aoc = B.extract_aoc(nx, keys, repo, work, app, fam, logs)
+    if os.environ.get('NXKIT_SKIP_AOC'):   # nxkit-d3: slim-test kits carry no DLC content; skip the DLC decompress + aoc extract (disk-critical runs); the final merge needs aoc and must run without this
+        fam['dlc'] = []
+        B.say('NXKIT_SKIP_AOC: skipping DLC decompress + aoc extract (kit carries no DLC content)')
+    aoc = B.extract_aoc(nx, keys, repo, work, app, fam, logs) if fam['dlc'] else []
     for _, _, p in fam['dlc']:   # nxkit-d3 rolling cleanup: the DLC packages are consumed
         if p.resolve().parent == (nsp_local / 'nsp'): B.say(f'aoc done with {p.name}, freeing it'); p.unlink()
     base = next((dirs[v] for v in versions if picks[v][1] is None), dirs[versions[0]])
@@ -276,7 +319,9 @@ def prepare(repo, commit, nsp_dir, keys, kit_zip, package=None, app_name=None, l
     if not app_name: raise KitError(f'no game name in {base / "control.nacp"}: give --app-name')
     bundle_id = bundle_id or f'org.nxnative.{app:016x}'
     app_version = nacp.version(game / 'control.nacp') or nacp.version(base / 'control.nacp')
-    lang = B.game_language(want_lang, bool(language), nacp.languages(game / 'control.nacp') or nacp.languages(base / 'control.nacp'))
+    have = nacp.languages(game / 'control.nacp') or nacp.languages(base / 'control.nacp')
+    want_lang, extra_lang = packed_language(app, want_lang, bool(language), have)
+    lang = B.game_language(want_lang, bool(language), have + extra_lang)
     B.say(f'app name: {app_name}; version: {app_version or "1.0"}; bundle ID: {bundle_id}; language: {lang}')
 
     patched = work / f'patched_{pkg_ver}'
@@ -305,6 +350,10 @@ def prepare(repo, commit, nsp_dir, keys, kit_zip, package=None, app_name=None, l
     (kit / 'game/RomFS').mkdir(parents=True)
     for n in ('control.nacp',):
         if (game / n).exists(): shutil.copyfile(game / n, kit / 'game' / n)
+    if extra_lang:
+        if not (kit / 'game/control.nacp').is_file(): raise KitError(f'the game ships {", ".join(extra_lang)} but lists it nowhere, and the kit holds no control data to list it in')
+        list_languages(kit / 'game/control.nacp', have + extra_lang, nacp.LANGUAGES)
+        B.say(f'control data: now also lists {", ".join(extra_lang)} (the game ships it; the launcher\'s Game language row reads this file)')
     if icon: shutil.copyfile(icon, kit / 'game/icon.jpg')
     romfs = game / 'RomFS.img'
     if not romfs.is_file(): romfs = game / 'RomFS'   # the extract packs an image on this tree too; the info must name what actually exists (2026-11-09: a hardcoded RomFS dir name made merge silently drop the game)
@@ -504,16 +553,20 @@ def dos_time(p):
 
 LAUNCHER_ZH = {
     # 分组
-    'Game': '游戏', 'Controls': '控制', 'Performance': '性能',
+    'Game': '游戏', 'Controls': '控制', 'Pro Controller 2': 'Pro 手柄 2', 'Performance': '性能',
     # 设置项名（dm/games/settings.tsv label 列）
     'Frame rate': '帧率', 'Dynamic resolution': '动态分辨率', 'Render scale': '渲染比例',
     "Game's upscaler": "游戏自带升频",
     '30 fps': '30 帧', '60 fps': '60 帧', '120 fps': '120 帧', 'None': '无', 'MetalFX': 'MetalFX（苹果升频）',
     'A (Jump / Confirm)': 'A（跳跃 / 确认）', 'B (Sprint / Cancel)': 'B（冲刺 / 取消）',
     'Left stick click (L3)': '左摇杆按下（L3）', 'Right stick click (R3)': '右摇杆按下（R3）',
-    'ZL trigger': 'ZL 扳机', 'ZR trigger': 'ZR 扳机', 'X': 'X 键', 'Y': 'Y 锁', 'Left back button': '背部左键', 'Right back button': '背部右键',
+    'ZL trigger': 'ZL 扳机', 'ZR trigger': 'ZR 扳机', 'X': 'X 键', 'Y': 'Y 键', 'Left back button': '背部左键', 'Right back button': '背部右键',
     'Switch 2 deadzone': 'Switch 2 摇杆死区', 'Switch 2 motion': 'Switch 2 体感', 'Switch 2 rumble': 'Switch 2 震动',
     'GameCube trigger': 'GameCube 扳机', 'Switch 2 controllers': 'Switch 2 手柄',
+    'Left back button 1': '左背键 1', 'Left back button 2': '左背键 2', 'Left back button 3': '左背键 3',
+    'Right back button 1': '右背键 1',
+    'Plus': '+ 键', 'Minus': '− 键', 'Left stick': '左摇杆按压(L3)', 'Right stick': '右摇杆按压(R3)', 'Right back button 2': '右背键 2', 'Right back button 3': '右背键 3',
+    "Maps a back paddle of a Switch 2 Pro Controller to this button; a paddle presses all its non-off slots at once.": '把 Switch 2 Pro 手柄的一颗背键映射到该按键；一颗背键可同时触发多个槽位（关闭的槽位不触发）。',
     'Console mode': '主机模式', 'Upscaling': '画质增强', "Game's upscaler": '游戏自带增强',
     'Game language': '游戏语言', 'Display mode': '显示模式', 'Picture': '画面适配',
     'Frame-rate counter': '帧率显示', 'Touch feedback': '触摸反馈', 'Game rumble': '手柄震动',
@@ -586,7 +639,12 @@ def cloud_ipa(cfg, home, kit_enc, tag, commit, finish):
     slug = cfg['repo']
     try:
         gh('release', 'create', tag, kit_enc, '--repo', slug, '--prerelease', '--title', tag, '--notes', 'Encrypted nxkit build kit; the build deletes it.')
-        gh('workflow', 'run', 'build-ipa.yml', '--repo', slug, '-f', f'kit_tag={tag}', '-f', f'nxnative_ref={commit}')
+        cmd = ['workflow', 'run', 'build-ipa.yml', '--repo', slug, '-f', f'kit_tag={tag}', '-f', f'nxnative_ref={os.environ.get("NXKIT_CLOUD_REF", commit)}']   # nxkit-d3: the runner needs the orphan SHA pushed to NXKIT_CLOUD_REPO (a commit-tree ref that does not exist locally)
+        if os.environ.get('NXKIT_CLOUD_REPO'):   # nxkit-d3: merged trees live on okokupo/nxkit, not seedds; the runner must checkout from there
+            cmd += ['-f', f'nxnative_repo={os.environ["NXKIT_CLOUD_REPO"]}']
+            if os.environ.get('NXKIT_CLOUD_KIT_REF'):   # mt1 (2026-12-07): nxkit.py adapted to the merged nxnative lives on a nxkit branch, not on main; the workflow file and nxkit/nxkit.py then come from that branch (the runner's first checkout takes the ref the run was triggered on)
+                cmd += ['--ref', os.environ['NXKIT_CLOUD_KIT_REF']]
+        gh(*cmd)
         say('cloud build started; waiting for GitHub to list it')
         run_id = None
         for _ in range(60):
@@ -618,7 +676,11 @@ def cloud_ipa(cfg, home, kit_enc, tag, commit, finish):
         gh('run', 'download', run_id, '--repo', slug, '--name', 'ipa', '--dir', dl)
         slim = dl / 'slim.ipa'
         decrypt(dl / 'slim.ipa.nxk', slim, cfg['password'])
-        finish(slim)
+        if os.environ.get('NXKIT_SLIM_ONLY'):   # nxkit-d3: keep the runner's slim IPA as the deliverable, skip the PC merge
+            out = Path(os.environ['NXKIT_SLIM_ONLY']); out.parent.mkdir(parents=True, exist_ok=True)
+            slim.rename(out); say(f'slim IPA: {out}')
+        else:
+            finish(slim)
         B_rm(dl)
         for art in json.loads(gh('api', f'repos/{slug}/actions/runs/{run_id}/artifacts', capture=True))['artifacts']:
             gh('api', '-X', 'DELETE', f'repos/{slug}/actions/artifacts/{art["id"]}')
