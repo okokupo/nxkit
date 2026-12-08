@@ -54,6 +54,26 @@ void mtl_b2t_not_taken(int why);      // why 2: a wait ahead of the copy in the 
 void mtl_b2t_stats(uint64_t *c);      // waits ahead, sources refused, snapshots used, refused for a GPU write, taken as encoded, read live
 void mtl_b2tq_release(mtl_b2tq *t, uint64_t fence);
 
+// Data rewritten after its submission (DM_NVN_RW_DETECT), and vertex / index ranges copied as their draw is encoded (DM_NVN_VB_SNAP).
+// A job's table (nq_rw; nvn_queue.inc nq_rw_rec) holds the CPU-written ranges its submission binds with no copy taken at submit, each hashed in 1 KiB blocks where it is
+// bound: at submit while no wait comes ahead of it in the submission, or else as the node it was recorded in is reached (mtl_rw_set). A draw that reads such a range has its
+// blocks hashed again (mtl_rw_check): one that differs was written in between. The table is then retired (mtl_rw_retire) until the GPU completes the submission and sampled
+// meanwhile, so a write made while the GPU still ran the submission is seen
+typedef struct nq_rw nq_rw;
+enum { RW_UBO_BIG = 0, RW_UBO_WAIT = 1, RW_VERTEX = 2, RW_INDEX = 3, RW_KINDS = 4 };   // a uniform over the submit-time size limit; one bound behind a wait; a bound vertex buffer range; an indexed draw's index range
+enum { RW_STAT_N = 29 };   // mtl_rw_stats: per kind looked at, rewritten before encoded, watched in flight, rewritten in flight (4 each); then 13 totals (nvn_mtl.m RW_S_*)
+uint32_t mtl_ub_snap_max(void);      // DM_NVN_UB_SNAP_MAX=<bytes>: the largest uniform range copied at submission, or as its draw is encoded behind a wait (4096..65536; 4096 unless set)
+int mtl_rw_on(void);                 // DM_NVN_RW_DETECT: 0 off; otherwise on (the default), each of uniforms and vertex / index ranges hashed up to 1 MiB a submission; <n> of 16 or more: n KiB
+nq_rw *mtl_rw_new(void);             // a job's table (NULL when the detector is off)
+void mtl_rw_free(nq_rw *t);
+void mtl_rw_rec(nq_rw *t, uint64_t addr, uint64_t len, unsigned kind, unsigned seq, int now);   // game thread: a bound range, recorded in the node of sequence seq; now: hashed here (no wait ahead)
+void mtl_rw_set(nq_rw *t, unsigned seq, unsigned n);   // replay thread: the job's table while its node of sequence seq is encoded (n: the table's entries when the node was published); NULL ends the node
+void mtl_rw_check(uint64_t addr, uint64_t len, const char *what, uint8_t stream, const int32_t *dp);   // replay thread: a draw reads [addr, addr + len) from memory as the GPU runs
+void mtl_rw_copied(uint64_t addr);   // replay thread: the draw binds a copy of the range (DM_NVN_VB_SNAP)
+void mtl_rw_retire(nq_rw *t, uint64_t fence);   // replay thread: the job is encoded; its table is sampled until fence completes (the table is the callee's from here)
+void mtl_rw_stats(uint64_t *c);      // RW_STAT_N counters (nvn_mtl.m RW_S_*)
+int mtl_vb_snap_on(void);            // DM_NVN_VB_SNAP=1 (or =<bytes>, the largest range it takes, 256..1048576; 65536)
+
 typedef struct {
     uint32_t pso, cps, shaders, dss;
     uint32_t view_nonnull, view_slots, live_tex, sview_nonnull;

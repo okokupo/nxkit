@@ -3200,6 +3200,20 @@ int mtl_ub_snap_mode(void) {
 int nvn_host_readable(uint64_t a, uint64_t n);
 int nvn_sparse_alias(uint64_t lo, uint64_t hi);
 enum { UBQ_SLAB_BYTES = 2u << 20, UBQ_SLAB_KEEP = 4, UBQ_TAB_INIT = 512, UBQ_TAB_POOL = 8, UBQ_MAX = 4096, UBWP_WIDE = 512 };
+// DM_NVN_UB_SNAP_MAX=<bytes>: the largest uniform range a snapshot takes. DM_NVN_UB_SNAP copies up to 4 KiB (UBQ_MAX) at submit; a longer one is read when the GPU runs the draw
+// (or, bound behind a wait, over that limit as its draw is encoded either). 4096..65536; each is then copied once a submission, at submit or as its draw is encoded
+uint32_t mtl_ub_snap_max(void) {
+    static uint32_t v;
+    if (!v) {
+        const char *e = getenv("DM_NVN_UB_SNAP_MAX");
+        uint64_t n = e ? strtoull(e, NULL, 0) : UBQ_MAX;
+        if (n < UBQ_MAX) n = UBQ_MAX;
+        if (n > 64u << 10) n = 64u << 10;
+        v = (uint32_t)n;
+        if (n != UBQ_MAX) MLOG("DM_NVN_UB_SNAP_MAX=%u: uniform ranges up to %u bytes are copied at submit, or as their draw is encoded behind a wait, not only up to %u", v, v, (unsigned)UBQ_MAX);
+    }
+    return v;
+}
 typedef struct ubq_slab {
     struct ubq_slab *pool_next;
     uint8_t *cpu;
@@ -3327,9 +3341,10 @@ static int ubq_grow(mtl_ubq *t) {
     return 1;
 }
 void mtl_ubq_take(mtl_ubq *t, uint64_t addr, uint64_t size) {
-    if (!t || !addr || !size || size > UBQ_MAX) return;
+    uint32_t umax = mtl_ub_snap_max();
+    if (!t || !addr || !size || size > umax) return;
     uint64_t len = (size + 255ull) & ~UINT64_C(255);
-    if (len > UBQ_MAX) return;
+    if (len > umax) return;
     if (t->n * 2 >= t->cap && !ubq_grow(t)) return;
     uint32_t mask = t->cap - 1, h = ubq_hash(addr, mask);
     for (;; h = (h + 1) & mask) {
@@ -3353,7 +3368,7 @@ void mtl_ubq_take(mtl_ubq *t, uint64_t addr, uint64_t size) {
 void mtl_ubq_seal(mtl_ubq *t) {
     if (!t || !t->cur_slab) return;
     pthread_mutex_lock(&g_ubq_mu);
-    if (!g_ubq_cur && t->cur_slab->len - t->cur_slab->used >= UBQ_MAX) g_ubq_cur = t->cur_slab;
+    if (!g_ubq_cur && t->cur_slab->len - t->cur_slab->used >= mtl_ub_snap_max()) g_ubq_cur = t->cur_slab;
     t->cur_slab = NULL;
     pthread_mutex_unlock(&g_ubq_mu);
 }
@@ -12858,6 +12873,10 @@ static inline __attribute__((always_inline)) int ib_gpu_addr_why(uint64_t addr, 
 static inline __attribute__((always_inline)) int ib_gpu_addr(uint64_t addr, uint64_t len, uint64_t *gpu, uint64_t *rem) {
     return ib_gpu_addr_why(addr, len, gpu, rem, NULL);
 }
+// DM_NVN_VB_SNAP (vbs_stream, with the rewrite detector below): the bytes a draw reads of a vertex stream or of indices copied as the draw is encoded
+static int g_vbs_init, g_vbs_on, g_vbs_max = 65536; static uint64_t g_vbs_epoch = ~0ull, g_vbs_bytes, g_vbs_sub = ~0ull; static _Atomic uint64_t g_vbs_copies, g_vbs_skip, g_vbs_kib;
+static struct { uint64_t addr, gpu, gen, epoch; uint32_t bytes; } g_vbs_memo[16];
+static uint64_t vbs_stream(uint64_t gpu, uint64_t addr, uint64_t size, int s, unsigned bias, const nvn_refl *rf, const p_draw *dw, const p_draw_idx *di);
 static int bind_vbufs_(__unsafe_unretained id<MTL4RenderCommandEncoder> en, const nvn_refl *rf, const p_draw *dw, const p_draw_idx *di, unsigned bias) {
     static uint64_t zero_gpu;
     uint64_t gen = pool_gen_cur();
@@ -12869,6 +12888,8 @@ static int bind_vbufs_(__unsafe_unretained id<MTL4RenderCommandEncoder> en, cons
     unsigned want = rf ? used : 0xffffu;
     int rng = g_vbuf_cache && pc_tp() == g_pc_rep_tp;
     if (__builtin_expect(gen != g_vbuf_clean_pgen, 0)) { g_vbuf_dirty = 0xffffu; g_vbuf_clean_pgen = gen; }
+    if (__builtin_expect(!g_vbs_init, 0)) mtl_vb_snap_on();
+    if (g_vbs_on && g_vbs_epoch != g_arena_epoch) { g_vbs_epoch = g_arena_epoch; g_vbuf_dirty = 0xffffu; }   // DM_NVN_VB_SNAP: a copy lives in one submission's arena
     int fast_dirty = rng && !g_vbuf_need_mask && !(g_vbuf_unaligned_mask & (0x10000u | want)) && !g_vbuf_prefix_mask;
     unsigned wm = fast_dirty ? (want & g_vbuf_dirty) : want;
     if (g_vbuf_prefix_mask) g_vbuf_prefix_mask = 0;
@@ -12904,6 +12925,7 @@ static int bind_vbufs_(__unsafe_unretained id<MTL4RenderCommandEncoder> en, cons
             m->addr = addr; m->size = size; m->gpu = gpu; m->gen = gen;
             if (rng) { const pc_ent *c = pc_get(addr, size); if (c && c->buf == (__bridge id<MTLBuffer>)mb) { m->pc = *c; vbp_insert(gen, c); } else m->pc.hi = 0; }
         }
+        gpu = vbs_stream(gpu, addr, size, s, bias, rf, dw, di);   // DM_NVN_RW_DETECT looks the range up; DM_NVN_VB_SNAP binds a copy of what the draw reads
         enc_r_vbuf_vb_s(en, VB_SLOT(s), gpu, S.stream[s].stride);
         if (rng) g_vbuf_dirty &= ~(1u << s);
     }
@@ -12932,7 +12954,8 @@ static void pull_layout_fill(pull_layout *Lp, const nvn_refl *rf, const p_draw *
         int st = __builtin_ctz(wm);
         uint64_t addr = S.vbuf[st].address, gpu; void *mb; uint64_t mo;
         if (!addr) continue;
-        if (!g_vbuf_need[st] || !(gpu = vbuf_unaligned(addr, S.vbuf[st].size, g_vbuf_need[st], 0))) {   // a stream the draw reads past: its copy padded with zeros (vbuf_need)
+        int live = !g_vbuf_need[st] || !(gpu = vbuf_unaligned(addr, S.vbuf[st].size, g_vbuf_need[st], 0));   // a stream the draw reads past: its copy padded with zeros (vbuf_need)
+        if (live) {
             uint64_t size = S.vbuf[st].size ? S.vbuf[st].size : 1;
             __typeof__(g_vbm[0]) *m = &g_vbm[st];
             if (rng && m->addr == addr && m->size == size && m->gen == gen) gpu = m->gpu;
@@ -12948,6 +12971,7 @@ static void pull_layout_fill(pull_layout *Lp, const nvn_refl *rf, const p_draw *
                 if (!bytes || bytes >= size || !mtl_gpu_addr(addr, (bytes + 3) & ~3ull, &mb, &mo, &gpu)) { bad_mask |= 1u << st; continue; }   // the pulling shader loads whole words
             }
         }
+        if (live) gpu = vbs_stream(gpu, addr, S.vbuf[st].size ? S.vbuf[st].size : 1, (int)st, 0, rf, dw, di);   // DM_NVN_RW_DETECT / DM_NVN_VB_SNAP (a copy is 256-byte aligned: its low bits are 0)
         uint32_t l = (uint32_t)(gpu & 3);
         Lp->s[st].base = gpu & ~3ull; lo[st] = l; any_lo |= l; nz_mask |= 1u << st;
         Lp->s[st].stride = S.stream[st].stride; Lp->s[st].divisor = S.stream[st].divisor;
@@ -19659,7 +19683,7 @@ static int ubo_read(int stage, int reg, int off, size_t n, void *out) {
     if (pend_hits(u->addr + off, n)) { int kind; if (pend_read(u->addr + off, n, out, &kind)) return 1;   // written by an inline update queued in this submission: its data
         RED_ONCE(47, "the uniform buffer holding bindless handles (stage %d slot %d +%#x) has GPU-side writes in this submission (%s): the current value is read", stage, reg, off,
                  kind == 2 ? "a buffer copy" : kind == 3 ? "a fill" : kind == 1 ? "an inline update covering part of it" : "more writes than the host tracks"); }
-    else if (g_ubq_cur_tab && mtl_ub_snap_mode() >= 2 && u->size <= UBQ_MAX && !g_sbw_over && !sbw_hits(u->addr + off, u->addr + off + n)) {
+    else if (g_ubq_cur_tab && mtl_ub_snap_mode() >= 2 && u->size <= mtl_ub_snap_max() && !g_sbw_over && !sbw_hits(u->addr + off, u->addr + off + n)) {
         ubq_slot *qs = ubq_find_clean(u->addr, (uint64_t)off + n);
         if (qs) { memcpy(out, qs->cpu + off, n); return 1; }
     }
@@ -20039,7 +20063,7 @@ static uint64_t ub_padded(NvShader *sh, int st, int reg, const p_bind_buf *u, ui
     else if (g_nubd && ubd_hits(lo, hi) && ubp_get(lo, hi, &g, &c)) { ubc_wait(g_ubp_ready); memcpy(d, c, (size_t)u->size);
         if (live > u->size) memcpy(d + u->size, mem + u->size, (size_t)(live - u->size)); }
     else {
-        ubq_slot *qs = (g_ubq_cur_tab && mtl_ub_snap_mode() >= 2 && live <= UBQ_MAX && !g_sbw_over && !pend_hits(lo, live) && !sbw_hits(lo, lo + live)) ? ubq_find_clean(lo, live) : NULL;
+        ubq_slot *qs = (g_ubq_cur_tab && mtl_ub_snap_mode() >= 2 && live <= mtl_ub_snap_max() && !g_sbw_over && !pend_hits(lo, live) && !sbw_hits(lo, lo + live)) ? ubq_find_clean(lo, live) : NULL;
         if (qs) memcpy(d, qs->cpu, (size_t)live);
         else { memcpy(d, mem, (size_t)u->size); if (live > u->size) memcpy(d + u->size, mem + u->size, (size_t)(live - u->size)); }
     }
@@ -20073,16 +20097,341 @@ static inline __attribute__((always_inline)) int cb_gpu_addr(int st, int reg, ui
     }
     return cb_gpu_addr_miss(st, reg, addr, len, gen, 1, mb, gpu);
 }
+// ---------- Data rewritten after its submission (DM_NVN_RW_DETECT); vertex and index copies as their draw is encoded (DM_NVN_VB_SNAP) ----------
+// A job's table (nq_rw; nvn_queue.inc nq_rw_rec) lists the CPU-written ranges its submission binds with no copy taken at submit: a uniform over the snapshot limit (every uniform
+// while DM_NVN_UB_SNAP is 0), a uniform bound behind a wait, a bound vertex buffer range and an indexed draw's index range. Each is hashed in 1 KiB blocks where it is bound: at
+// submit while no wait comes ahead of it, else as its node is reached by replay (mtl_rw_set). As the draw that reads it is encoded its blocks are hashed again (mtl_rw_check): one
+// that differs was written in between. The table then waits (mtl_rw_retire) until the GPU has completed the submission, and a sampler thread hashes what the draws read again every
+// few milliseconds meanwhile: a difference is a write made while the GPU still ran the submission, seen before the game can have been told its fence completed (g_done). A write
+// seen only once the submission has completed is the game's own reuse of its memory: not looked for
+enum { RW_BLK = 1024, RW_ENTRY_MAX = 16u << 10, RW_FLIGHT_BLK = 16, RW_ENT_N = 4096, RW_H_N = 8192, RW_PAGE_N = 16384, RW_PAGE_MASK = RW_PAGE_N - 1, RW_POOL_N = 8, RW_RETIRE_N = 64 };
+enum { RW_PENDING = 1,   // bound behind a wait: hashed as its node is reached
+       RW_USED = 2,      // a draw read it: watched while its submission runs
+       RW_PRE = 4,       // rewritten before its draw was encoded (said once)
+       RW_SAMPLED = 8,   // hashed by the sampler while its submission ran
+       RW_FLIGHT = 16,   // rewritten while its submission still ran on the GPU (said once)
+       RW_COPY = 32,     // its draw read a copy (DM_NVN_VB_SNAP): a rewrite of it is harmless
+       RW_DEAD = 64 };   // its pool changed, or a command of the submission writes it: no longer looked at
+enum { RW_S_LOOK = 0, RW_S_PRE = RW_KINDS, RW_S_WATCH = 2 * RW_KINDS, RW_S_HIT = 3 * RW_KINDS, RW_S_AMB = 4 * RW_KINDS, RW_S_HARMLESS, RW_S_BUDGET_U, RW_S_BUDGET_V, RW_S_FULL,
+       RW_S_DEAD, RW_S_NOENT, RW_S_NOPFX, RW_S_DEFER, RW_S_VCOPY, RW_S_VSKIP, RW_S_VKIB, RW_S_LATE, RW_S_N };
+_Static_assert((int)RW_S_N == (int)RW_STAT_N, "nvn_mtl.h RW_STAT_N");
+typedef struct {
+    uint64_t addr;            // as bound
+    uint64_t gen, sgen;       // the pool and the sparse generations when it was hashed
+    uint64_t draw, pass;      // the first draw that read it
+    uint32_t len;             // bytes watched: the range's first RW_ENTRY_MAX at most, whole blocks
+    uint32_t first, nblk;     // its hashes in the table's array
+    uint32_t seq, chk;        // the node it was recorded in; the node whose encoding last looked at it
+    int32_t next;             // the entry hashed into the same page slot before it, + 1
+    int32_t dp[5];            // the draw that read it: prim, first / index type, count, instances / base vertex, base instance
+    const char *what;         // ... as what
+    uint8_t kind, st, stream;
+} rw_ent;
+struct nq_rw {
+    struct nq_rw *link;       // g_rw_retire: a submission the GPU has not completed
+    uint64_t fence;           // ... and its last fence
+    uint64_t budget, used_u, used_w, used_v;   // bytes hashed a submission: the uniforms over the limit, the uniforms behind a wait (half at most, so the others keep their half) and the vertex / index ranges
+    uint32_t n, hn;
+    uint8_t sampled;          // the sampler hashed one of its ranges while the GPU had not completed it
+    rw_ent *e; uint64_t *h; _Atomic int32_t *page;   // page: the newest entry hashing the 1 KiB page, + 1 (stored released by the game thread as it records, loaded acquired by replay)
+};
+static pthread_mutex_t g_rw_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_rw_cv = PTHREAD_COND_INITIALIZER;
+static nq_rw *g_rw_pool[RW_POOL_N]; static int g_rw_pool_n;
+static nq_rw *g_rw_retire; static int g_rw_retire_n, g_rw_thread;   // under g_rw_mu
+static _Atomic uint64_t g_rw_stat[RW_STAT_N];
+static _Atomic unsigned g_rw_said;   // for each window and kind: its first hit written
+static nq_rw *g_rw_cur; static unsigned g_rw_seq;   // replay thread: the job's table while its node of sequence g_rw_seq is encoded
+static int rw_budget_kib(void) {   // bytes hashed a submission, for the uniforms and for the vertex / index ranges each; 0: the detector is off
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("DM_NVN_RW_DETECT");
+        long n = e ? strtol(e, NULL, 0) : 1;
+        if (n <= 0) v = 0; else if (n < 16) v = 1024; else if (n > 4096) v = 4096; else v = (int)n;
+        MLOG("DM_NVN_RW_DETECT%s: %s", v ? "" : "=0", v ? "the uniform ranges over the snapshot limit or bound behind a wait, the vertex streams and the index ranges a submission binds without a copy are hashed as bound, again as their draw is encoded and while the GPU still runs the submission; the first hit of each kind is written, the counts every 300 frames" : "a write of data after its submission is not looked for");
+    }
+    return v;
+}
+int mtl_rw_on(void) { return rw_budget_kib() != 0; }
+static void rw_reset(nq_rw *t, int kib) {
+    t->link = NULL; t->fence = 0; t->n = 0; t->hn = 0; t->sampled = 0;
+    t->budget = (uint64_t)kib << 10; t->used_u = 0; t->used_w = 0; t->used_v = 0;
+    memset(t->page, 0, RW_PAGE_N * sizeof *t->page);
+}
+static inline void rw_page_put(nq_rw *t, uint32_t slot, int32_t idx) { atomic_store_explicit(&t->page[slot], idx, memory_order_release); }
+static inline int32_t rw_page_get(nq_rw *t, uint32_t slot) { return atomic_load_explicit(&t->page[slot], memory_order_acquire); }
+nq_rw *mtl_rw_new(void) {
+    int kib = rw_budget_kib(); if (!kib) return NULL;
+    nq_rw *t;
+    pthread_mutex_lock(&g_rw_mu);
+    t = g_rw_pool_n > 0 ? g_rw_pool[--g_rw_pool_n] : NULL;
+    pthread_mutex_unlock(&g_rw_mu);
+    if (t) { rw_reset(t, kib); return t; }
+    t = calloc(1, sizeof *t);
+    if (!t) return NULL;
+    t->e = malloc(RW_ENT_N * sizeof *t->e); t->h = malloc(RW_H_N * sizeof *t->h); t->page = malloc(RW_PAGE_N * sizeof *t->page);   // _Atomic int32_t: the same object representation
+    if (!t->e || !t->h || !t->page) { free(t->e); free(t->h); free(t->page); free(t); return NULL; }
+    rw_reset(t, kib); return t;
+}
+static void rw_free_locked(nq_rw *t) {   // g_rw_mu held: to the pool, or released
+    if (g_rw_pool_n < RW_POOL_N) g_rw_pool[g_rw_pool_n++] = t;
+    else { free(t->e); free(t->h); free(t->page); free(t); }
+}
+void mtl_rw_free(nq_rw *t) {
+    if (!t) return;
+    pthread_mutex_lock(&g_rw_mu); rw_free_locked(t); pthread_mutex_unlock(&g_rw_mu);
+}
+static inline uint64_t rw_mix(uint64_t h, uint64_t x) { h ^= x; h *= UINT64_C(0x9E3779B97F4A7C15); return h ^ (h >> 29); }
+static uint64_t rw_hash(const uint8_t *p, size_t n) {
+    uint64_t h = UINT64_C(0x4E06DF4BBDF9B7C9) ^ n;
+    for (; n >= 8; n -= 8, p += 8) { uint64_t v; memcpy(&v, p, 8); h = rw_mix(h, v); }
+    if (n) { uint64_t v = 0; memcpy(&v, p, n); h = rw_mix(h, v); }
+    return h;
+}
+static uint32_t rw_blk_len(const rw_ent *e, uint32_t b) { uint32_t n = e->len - b * RW_BLK; return n > RW_BLK ? RW_BLK : n; }
+static int rw_readable(const rw_ent *e) {   // the pool it was hashed in is still the one at its address, and the host can read it
+    return e->gen == atomic_load_explicit(&g_pool_gen, memory_order_relaxed) && e->sgen == nvn_sparse_gen()
+        && !nvn_sparse_alias(e->addr, e->addr + e->len) && nvn_host_readable(e->addr, e->len);
+}
+static int rw_gpu_written(const rw_ent *e) {   // replay thread, a node encoded: a command of this submission writes the range
+    return g_sbw_over || pend_hits(e->addr, e->len) || sbw_hits(e->addr, e->addr + e->len) || hw_sub_hits(e->addr, e->addr + e->len) || gw_live(e->addr, e->addr + e->len);
+}
+static void rw_hash_ent(nq_rw *t, rw_ent *e) {
+    const uint8_t *p = (const uint8_t *)(uintptr_t)e->addr;
+    for (uint32_t b = 0; b < e->nblk; b++) t->h[e->first + b] = rw_hash(p + (size_t)b * RW_BLK, rw_blk_len(e, b));
+    e->st = (uint8_t)(e->st & ~RW_PENDING);
+}
+static rw_ent *rw_find(nq_rw *t, uint64_t addr, unsigned seq) {   // the newest entry recorded for a node up to seq whose watched range holds addr
+    for (int32_t idx = rw_page_get(t, (uint32_t)((addr >> 10) & RW_PAGE_MASK)); idx > 0 && idx <= (int32_t)RW_ENT_N; idx = t->e[idx - 1].next) {
+        rw_ent *c = &t->e[idx - 1];
+        if (c->seq <= seq && !(c->st & RW_DEAD) && c->addr <= addr && addr - c->addr < c->len) return c;
+    }
+    return NULL;
+}
+void mtl_rw_rec(nq_rw *t, uint64_t addr, uint64_t len, unsigned kind, unsigned seq, int now) {
+    if (!t || !len) return;
+    rw_ent *e = rw_find(t, addr, seq);
+    if (e && e->seq == seq && e->kind == kind && e->len >= (len < RW_ENTRY_MAX ? len : RW_ENTRY_MAX)) {   // bound again in its node: its latest content is what its draws are to read
+        if (now) rw_hash_ent(t, e);
+        return;
+    }
+    if (t->n >= RW_ENT_N) { atomic_fetch_add_explicit(&g_rw_stat[RW_S_FULL], 1, memory_order_relaxed); return; }
+    if (len > RW_ENTRY_MAX) len = RW_ENTRY_MAX;
+    uint64_t *used, limit;   // a uniform behind a wait is read live only where its copy as the draw is encoded fell through: it takes half of the uniforms' budget at most
+    if (kind >= RW_VERTEX) { used = &t->used_v; limit = t->budget; }
+    else if (kind == RW_UBO_WAIT) { used = &t->used_w; limit = t->budget >> 1; }
+    else { used = &t->used_u; limit = t->budget - t->used_w; }
+    uint32_t nblk = (uint32_t)((len + RW_BLK - 1) / RW_BLK);
+    uint64_t room = (limit > *used ? limit - *used : 0) / RW_BLK;
+    if (nblk > room) nblk = (uint32_t)room;
+    if (t->hn + nblk > RW_H_N) nblk = RW_H_N - t->hn;
+    if (!nblk) { atomic_fetch_add_explicit(&g_rw_stat[kind >= RW_VERTEX ? RW_S_BUDGET_V : RW_S_BUDGET_U], 1, memory_order_relaxed); return; }
+    if ((uint64_t)nblk * RW_BLK < len) len = (uint64_t)nblk * RW_BLK;
+    if (nvn_sparse_alias(addr, addr + len) || !nvn_host_readable(addr, len)) { atomic_fetch_add_explicit(&g_rw_stat[RW_S_DEAD], 1, memory_order_relaxed); return; }
+    e = &t->e[t->n];
+    memset(e, 0, sizeof *e);
+    e->addr = addr; e->len = (uint32_t)len; e->first = t->hn; e->nblk = nblk; e->seq = seq; e->kind = (uint8_t)kind; e->stream = 0xff;
+    e->gen = atomic_load_explicit(&g_pool_gen, memory_order_relaxed); e->sgen = nvn_sparse_gen();
+    e->next = rw_page_get(t, (uint32_t)((addr >> 10) & RW_PAGE_MASK));
+    for (uint32_t b = 0; b < nblk; b++) rw_page_put(t, (uint32_t)(((addr >> 10) + b) & RW_PAGE_MASK), (int32_t)t->n + 1);   // after all of the entry: replay may look as soon as its node is published
+    t->hn += nblk; t->n++; *used += (uint64_t)nblk * RW_BLK;
+    if (now) rw_hash_ent(t, e);
+    else { e->st |= RW_PENDING; atomic_fetch_add_explicit(&g_rw_stat[RW_S_DEFER], 1, memory_order_relaxed); }
+}
+static void rw_node_end(nq_rw *t) {   // replay thread, a node encoded: a range a command of this submission writes is the GPU's to change, not watched
+    for (uint32_t i = 0; i < t->n; i++) {
+        rw_ent *e = &t->e[i];
+        if (e->seq <= g_rw_seq && (e->st & RW_USED) && !(e->st & RW_DEAD) && rw_gpu_written(e)) { e->st |= RW_DEAD; atomic_fetch_add_explicit(&g_rw_stat[RW_S_DEAD], 1, memory_order_relaxed); }
+    }
+}
+void mtl_rw_set(nq_rw *t, unsigned seq, unsigned n) {
+    if (g_rw_cur && g_rw_cur != t) rw_node_end(g_rw_cur);
+    g_rw_cur = t;
+    if (!t) return;
+    g_rw_seq = seq;
+    for (uint32_t i = 0; i < n && i < t->n; i++) {   // the ranges bound behind the wait that cut this node off are hashed now the game has written them
+        rw_ent *e = &t->e[i];
+        if (e->seq == seq && (e->st & RW_PENDING)) { if (rw_readable(e)) rw_hash_ent(t, e); else e->st |= RW_DEAD; }
+    }
+}
+static void rw_say(unsigned win, const rw_ent *e, uint32_t blk, uint64_t was, uint64_t now) {   // the first hit of a window and kind
+    static const char *const kinds[RW_KINDS] = { "a uniform over the snapshot limit", "a uniform bound behind a wait", "a vertex stream", "an index range" };
+    unsigned bit = win * RW_KINDS + e->kind;
+    if (atomic_fetch_or_explicit(&g_rw_said, 1u << bit, memory_order_relaxed) & (1u << bit)) return;
+    MLOG("DM_NVN_RW_DETECT, first hit: %s, %s %#llx..%#llx (%u bytes watched; its block at +%#x hashed %#llx as last looked at, %#llx now), bound in node %u of its submission, first read by draw %llu of pass %llu as %s (stream %u; prim %d, first or index type %d, count %d, instances or base vertex %d, base instance %d), frame %llu",
+         win == 2 ? "written while the GPU still ran its submission (harmless here: its draw read a copy, DM_NVN_VB_SNAP)" : win ? "written while the GPU still ran its submission, before its fence completed" : "written after the submission, before its draw was encoded",
+         kinds[e->kind], (unsigned long long)e->addr, (unsigned long long)(e->addr + e->len), e->len, blk * RW_BLK, (unsigned long long)was, (unsigned long long)now, e->seq,
+         (unsigned long long)e->draw, (unsigned long long)e->pass, e->what ? e->what : "?", (unsigned)e->stream, e->dp[0], e->dp[1], e->dp[2], e->dp[3], e->dp[4], (unsigned long long)atomic_load(&g_cur_frame));
+}
+void mtl_rw_check(uint64_t addr, uint64_t len, const char *what, uint8_t stream, const int32_t *dp) {
+    nq_rw *t = g_rw_cur;
+    if (!t || !t->n || !len) return;
+    rw_ent *e = rw_find(t, addr, g_rw_seq);
+    if (!e) { atomic_fetch_add_explicit(&g_rw_stat[RW_S_NOENT], 1, memory_order_relaxed); return; }
+    if (!e->what) { e->draw = g_stat_draw; e->pass = g_stat_pass; e->what = what; e->stream = stream; if (dp) memcpy(e->dp, dp, sizeof e->dp); }
+    if (e->chk == g_rw_seq) return;   // looked at once in its node
+    e->chk = g_rw_seq;
+    uint64_t hi = addr + len, end = e->addr + e->len;
+    uint32_t b0 = addr > e->addr ? (uint32_t)((addr - e->addr + RW_BLK - 1) / RW_BLK) : 0;   // the blocks the draw reads whole
+    uint32_t b1 = hi >= end ? e->nblk : (uint32_t)((hi - e->addr) / RW_BLK);
+    if (b0 >= b1) { atomic_fetch_add_explicit(&g_rw_stat[RW_S_NOPFX], 1, memory_order_relaxed); return; }   // it reads past the watched part of its range
+    e->st |= RW_USED;
+    atomic_fetch_add_explicit(&g_rw_stat[RW_S_LOOK + e->kind], 1, memory_order_relaxed);
+    if (!rw_readable(e)) { e->st |= RW_DEAD; atomic_fetch_add_explicit(&g_rw_stat[RW_S_DEAD], 1, memory_order_relaxed); return; }
+    const uint8_t *p = (const uint8_t *)(uintptr_t)e->addr;
+    for (uint32_t b = 0; b < e->nblk; b++) {   // all of it is taken again as the draw is encoded: from here the GPU reads it as it runs
+        uint64_t hv = rw_hash(p + (size_t)b * RW_BLK, rw_blk_len(e, b)), was = t->h[e->first + b];
+        t->h[e->first + b] = hv;
+        if (hv != was && b >= b0 && b < b1 && !(e->st & RW_PRE)) { e->st |= RW_PRE; atomic_fetch_add_explicit(&g_rw_stat[RW_S_PRE + e->kind], 1, memory_order_relaxed); rw_say(0, e, b, was, hv); }
+    }
+}
+void mtl_rw_copied(uint64_t addr) {   // its draw binds a copy of the range (vbs_copy): a write of it from here on cannot reach the GPU
+    nq_rw *t = g_rw_cur;
+    if (!t || !t->n) return;
+    rw_ent *e = rw_find(t, addr, g_rw_seq);
+    if (e) e->st |= RW_COPY;
+}
+static void rw_sweep(nq_rw *t) {   // the sampler: what the draws of a submission read, hashed again while the GPU has not completed it
+    uint32_t hit[RW_KINDS] = {0, 0, 0, 0}, harm = 0;
+    const rw_ent *first[RW_KINDS] = {NULL, NULL, NULL, NULL}; uint32_t fblk[RW_KINDS] = {0, 0, 0, 0}; uint64_t fwas[RW_KINDS] = {0, 0, 0, 0}, fnow[RW_KINDS] = {0, 0, 0, 0};
+    const rw_ent *h = NULL; uint32_t hblk = 0; uint64_t hwas = 0, hnow = 0;
+    for (uint32_t i = 0; i < t->n; i++) {
+        rw_ent *e = &t->e[i];
+        if (!(e->st & RW_USED) || (e->st & (RW_FLIGHT | RW_DEAD))) continue;
+        if (!(e->st & RW_SAMPLED)) { e->st |= RW_SAMPLED; t->sampled = 1; atomic_fetch_add_explicit(&g_rw_stat[RW_S_WATCH + e->kind], 1, memory_order_relaxed); }
+        if (!rw_readable(e)) { e->st |= RW_DEAD; continue; }
+        const uint8_t *p = (const uint8_t *)(uintptr_t)e->addr;
+        uint32_t n = e->nblk < RW_FLIGHT_BLK ? e->nblk : RW_FLIGHT_BLK, blk = 0; uint64_t was = 0, hv = 0;
+        for (uint32_t b = 0; b < n; b++) {
+            uint64_t x = rw_hash(p + (size_t)b * RW_BLK, rw_blk_len(e, b)), o = t->h[e->first + b];
+            if (x != o) { if (!blk++) { was = o; hv = x; } t->h[e->first + b] = x; }
+        }
+        if (!blk) continue;
+        e->st |= RW_FLIGHT;
+        if (e->st & RW_COPY) { if (!harm++) { h = e; hblk = blk - 1; hwas = was; hnow = hv; } }
+        else if (hit[e->kind]++ == 0) { first[e->kind] = e; fblk[e->kind] = blk - 1; fwas[e->kind] = was; fnow[e->kind] = hv; }
+    }
+    uint32_t all = harm + hit[0] + hit[1] + hit[2] + hit[3];
+    if (!all) return;
+    if (atomic_load_explicit(&g_done, memory_order_acquire) >= t->fence) {   // it completed while this was hashed: the game may have been told, and may reuse its memory
+        atomic_fetch_add_explicit(&g_rw_stat[RW_S_AMB], all, memory_order_relaxed);
+        return;
+    }
+    for (unsigned k = 0; k < RW_KINDS; k++) if (hit[k]) { atomic_fetch_add_explicit(&g_rw_stat[RW_S_HIT + k], hit[k], memory_order_relaxed); rw_say(1, first[k], fblk[k], fwas[k], fnow[k]); }
+    if (harm) { atomic_fetch_add_explicit(&g_rw_stat[RW_S_HARMLESS], harm, memory_order_relaxed); rw_say(2, h, hblk, hwas, hnow); }
+}
+static void *rw_sampler(void *unused) {
+    (void)unused; pthread_setname_np("NVN rewrite watch"); pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+    pthread_mutex_lock(&g_rw_mu);
+    for (;;) {
+        while (!g_rw_retire) pthread_cond_wait(&g_rw_cv, &g_rw_mu);
+        nq_rw *list = g_rw_retire, *keep = NULL; g_rw_retire = NULL; g_rw_retire_n = 0;   // swept outside the lock: what retires meanwhile waits in the list
+        pthread_mutex_unlock(&g_rw_mu);
+        uint64_t t0 = now_ns(); uint32_t late = 0;
+        for (nq_rw *t = list; t; ) {
+            nq_rw *next = t->link; t->link = NULL;
+            if (!t->fence || t->fence <= atomic_load_explicit(&g_done, memory_order_acquire)) {   // complete: its memory is the game's again
+                if (t->n && !t->sampled) late++;
+                pthread_mutex_lock(&g_rw_mu); rw_free_locked(t); pthread_mutex_unlock(&g_rw_mu);
+            } else { rw_sweep(t); t->link = keep; keep = t; }
+            t = next;
+        }
+        if (late) atomic_fetch_add_explicit(&g_rw_stat[RW_S_LATE], late, memory_order_relaxed);
+        pthread_mutex_lock(&g_rw_mu);
+        if (keep) {
+            nq_rw **pp = &g_rw_retire; while (*pp) pp = &(*pp)->link;
+            for (nq_rw *t = keep; t; t = t->link) { *pp = t; pp = &t->link; g_rw_retire_n++; }
+        }
+        uint64_t ns = now_ns() - t0;   // every 2 ms, and at most a thirty-second of the time hashing
+        uint64_t wait_ns = ns * 32 > 2000000ull ? ns * 32 : 2000000ull;
+        struct timespec tick = {(time_t)(wait_ns / 1000000000ull), (long)(wait_ns % 1000000000ull)};
+        pthread_cond_timedwait_relative_np(&g_rw_cv, &g_rw_mu, &tick);
+    }
+    return NULL;
+}
+void mtl_rw_retire(nq_rw *t, uint64_t fence) {
+    if (!t) return;
+    t->fence = fence;
+    pthread_mutex_lock(&g_rw_mu);
+    if (!g_rw_thread && g_rw_retire_n < RW_RETIRE_N) {
+        pthread_t th;
+        if (!pthread_create(&th, NULL, rw_sampler, NULL)) { pthread_detach(th); g_rw_thread = 1; }
+    }
+    if (g_rw_thread == 1 && g_rw_retire_n < RW_RETIRE_N) { t->link = g_rw_retire; g_rw_retire = t; if (g_rw_retire_n++ == 0) pthread_cond_signal(&g_rw_cv); }
+    else rw_free_locked(t);   // no sampler, or too many submissions waiting: not watched as it runs
+    pthread_mutex_unlock(&g_rw_mu);
+}
+void mtl_rw_stats(uint64_t *c) {
+    for (unsigned i = 0; i < RW_STAT_N; i++) c[i] = atomic_load_explicit(&g_rw_stat[i], memory_order_relaxed);
+    c[RW_S_VCOPY] = atomic_load_explicit(&g_vbs_copies, memory_order_relaxed); c[RW_S_VSKIP] = atomic_load_explicit(&g_vbs_skip, memory_order_relaxed); c[RW_S_VKIB] = atomic_load_explicit(&g_vbs_kib, memory_order_relaxed);
+}
+int mtl_vb_snap_on(void) {   // DM_NVN_VB_SNAP: 1 copies at most 65536 bytes of a range; a value of 256 or more is that largest range (at most 1048576); off unless set
+    if (__builtin_expect(!g_vbs_init, 0)) {
+        const char *e = getenv("DM_NVN_VB_SNAP");
+        long n = e ? strtol(e, NULL, 0) : 0;
+        g_vbs_on = n == 1 || n >= 256;
+        if (n >= 256) g_vbs_max = n > 1048576 ? 1048576 : (int)n;
+        g_vbs_init = 1;
+        if (g_vbs_on) MLOG("DM_NVN_VB_SNAP: the vertex and index bytes a draw reads are copied as the draw is encoded and the copy is bound (at most %d bytes a range, 4 MiB a submission), so a CPU write from then until the GPU's read cannot change the draw", g_vbs_max);
+    }
+    return g_vbs_on;
+}
+static __attribute__((noinline)) uint64_t vbs_copy(uint64_t addr, uint64_t bytes, int s) {   // an arena copy of [addr, addr + bytes); 0: the range is to be bound as it is
+    if (bytes > (uint64_t)g_vbs_max || g_sbw_over || pend_hits(addr, bytes) || sbw_hits(addr, addr + bytes) || hw_sub_hits(addr, addr + bytes) || gw_live(addr, addr + bytes)
+        || nvn_sparse_read_alias(addr, addr + bytes) || !nvn_host_readable(addr, bytes)) {   // what the GPU reads there is what a command of this submission wrote, not memory
+        atomic_fetch_add_explicit(&g_vbs_skip, 1, memory_order_relaxed); return 0;
+    }
+    uint64_t gen = atomic_load_explicit(&g_pool_gen, memory_order_relaxed);
+    if (s >= 0) {
+        __typeof__(g_vbs_memo[0]) *m = &g_vbs_memo[s & 15];
+        if (m->epoch == g_arena_epoch && m->gen == gen && m->addr == addr && m->bytes == bytes) return m->gpu;
+    }
+    if (g_vbs_sub != g_sub_serial) { g_vbs_sub = g_sub_serial; g_vbs_bytes = 0; }
+    if (g_vbs_bytes + bytes > (4u << 20)) { atomic_fetch_add_explicit(&g_vbs_skip, 1, memory_order_relaxed); return 0; }
+    void *sb_; uint64_t mo;
+    __unsafe_unretained id<MTLBuffer> sb = mtl_addr(addr, bytes, &sb_, &mo) ? (__bridge id<MTLBuffer>)sb_ : nil;   // a pool's buffer wraps the guest's bytes with no copy (mtl_pool_add): memory is what the GPU reads there
+    const uint8_t *sc = [sb contents];
+    if (!sc || sc + mo != (const uint8_t *)(uintptr_t)addr) { atomic_fetch_add_explicit(&g_vbs_skip, 1, memory_order_relaxed); return 0; }   // a buffer of the pool's own (GPU-only, or a copy): the range is bound as it is
+    __unsafe_unretained id<MTLBuffer> b; arena_at at = arena_take_u((size_t)bytes, &b);
+    memcpy(at.cpu, (const void *)(uintptr_t)addr, (size_t)bytes);
+    g_vbs_bytes += bytes;
+    atomic_fetch_add_explicit(&g_vbs_copies, 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_vbs_kib, (bytes + 1023) >> 10, memory_order_relaxed);
+    if (s >= 0) {
+        __typeof__(g_vbs_memo[0]) *m = &g_vbs_memo[s & 15];
+        m->addr = addr; m->bytes = (uint32_t)bytes; m->gen = gen; m->epoch = g_arena_epoch; m->gpu = at.gpu;
+    }
+    return at.gpu;
+}
+static uint64_t vbs_stream(uint64_t gpu, uint64_t addr, uint64_t size, int s, unsigned bias, const nvn_refl *rf, const p_draw *dw, const p_draw_idx *di) {
+    int32_t dp[5] = {0, 0, 0, 0, 0};
+    if (di) { dp[0] = di->prim; dp[1] = di->itype; dp[2] = di->count; dp[3] = di->base_vertex; dp[4] = di->instances; }
+    else if (dw) { dp[0] = dw->prim; dp[1] = dw->first; dp[2] = dw->count; dp[3] = dw->instances; dp[4] = dw->base_instance; }
+    mtl_rw_check(addr, size, di ? "vertex stream of an indexed draw" : dw ? "vertex stream of an array draw" : "vertex stream", (uint8_t)s, dp);
+    if (!g_vbs_on) return gpu;
+    uint64_t bytes = vbuf_draw_bytes(s, rf, dw, di);   // from the bound address to the last byte the draw fetches; 0 when that is not known
+    if (bytes && (bias >> s & 1)) bytes += 2;
+    if (!bytes || bytes > size) bytes = size;
+    uint64_t c = bytes ? vbs_copy(addr, bytes, s) : 0;
+    if (c) mtl_rw_copied(addr);
+    return c ? c : gpu;
+}
+
 // Encode-time uniform snapshot fallback (DM_NVN_UB_SNAP=1, or a range not in g_ubq_cur_tab): small CPU-written uniform ranges copied into the submission arena.
 // When g_ubq_cur_tab holds a clean submit-time GPU-slab copy (mode 2), ub_snap returns its GPU address directly with no second copy or arena allocation.
-enum { UBS_N = 4096, UBS_MAX = UBQ_MAX };
+enum { UBS_N = 4096 };
 static struct { uint64_t addr, len, copy_len, sub, epoch, gpu; __unsafe_unretained id<MTLBuffer> buf; } g_ubs[UBS_N];
+// A uniform the GPU reads from memory as it runs the draw (no snapshot taken): the rewrite detector looks its range up (DM_NVN_RW_DETECT)
+static __attribute__((noinline)) uint64_t ub_live(uint64_t addr, uint64_t len, uint64_t u_size, uint64_t direct) {
+    g_ubs_direct++;
+    if (__builtin_expect(g_rw_cur != NULL, 0)) mtl_rw_check(addr, len < u_size ? len : u_size, "uniform buffer", 0xff, NULL);
+    return direct;
+}
 static __attribute__((noinline)) uint64_t ub_snap(uint64_t addr, uint64_t len, uint64_t u_size, uint64_t direct, __unsafe_unretained id<MTLBuffer> *use) {
     uint64_t need = len < u_size ? len : ub_bound(u_size);
-    if (!len || need > UBS_MAX || g_sbw_over) { g_ubs_direct++; return direct; }
+    if (!len || need > mtl_ub_snap_max() || g_sbw_over) return ub_live(addr, len, u_size, direct);
     ubq_slot *qs = ubq_find_clean(addr, need);
     if (qs) {
-        if (pend_hits(addr, qs->copy_len) || sbw_hits(addr, addr + qs->copy_len)) { g_ubs_direct++; return direct; }
+        if (pend_hits(addr, qs->copy_len) || sbw_hits(addr, addr + qs->copy_len)) return ub_live(addr, len, u_size, direct);
         g_ubs_sub++; *use = (__bridge id<MTLBuffer>)qs->buf; return qs->gpu;
     }
     uint64_t copy_len = need;
@@ -20092,7 +20441,7 @@ static __attribute__((noinline)) uint64_t ub_snap(uint64_t addr, uint64_t len, u
         else copy_len = u_size;
     }
     if (pend_hits(addr, copy_len) || sbw_hits(addr, addr + copy_len) || gw_live(addr, addr + copy_len) || nvn_sparse_alias(addr, addr + copy_len) || !nvn_host_readable(addr, copy_len)) {
-        g_ubs_direct++; return direct;
+        return ub_live(addr, len, u_size, direct);
     }
     unsigned h = (unsigned)((addr >> 8) ^ (addr >> 21) ^ (need << 3)) & (UBS_N - 1);
     if (g_ubs[h].addr == addr && g_ubs[h].len == need && g_ubs[h].copy_len == copy_len && g_ubs[h].sub == g_sub_serial && g_ubs[h].epoch == g_arena_epoch) {
@@ -20113,7 +20462,9 @@ static inline __attribute__((always_inline)) uint64_t cbuf_slot_u(__unsafe_unret
     if (u && u->addr && u->size && __builtin_expect(ub_bound(u->size) >= 4u * b->fixw, 1) && cb_gpu_addr(nvn_stage, reg, u->addr, u->size, pgen, &mb, &gpu)
         && (!g_nubd || !ubd_hits(u->addr, u->addr + cb_len(sh, reg, u->size)))) {
         *use = (__bridge id<MTLBuffer>)mb;
-        return __builtin_expect(mtl_ub_snap_mode() != 0, 1) ? ub_snap(u->addr, cb_len(sh, reg, u->size), u->size, gpu, use) : gpu;
+        if (__builtin_expect(mtl_ub_snap_mode() != 0, 1)) return ub_snap(u->addr, cb_len(sh, reg, u->size), u->size, gpu, use);
+        if (__builtin_expect(g_rw_cur != NULL, 0)) mtl_rw_check(u->addr, cb_len(sh, reg, u->size), "uniform buffer", 0xff, NULL);   // DM_NVN_UB_SNAP=0: read from memory as the GPU runs
+        return gpu;
     }
     return cbuf_slot_u_slow(sh, nvn_stage, b, use);
 }
@@ -20145,6 +20496,7 @@ static uint64_t cbuf_slot(__unsafe_unretained NvShader *sh, int nvn_stage, const
         else RED_ONCE(92, "a uniform update deferred inside the pass covers only part of the binding (stage %d cb%d): the content before the update is read", nvn_stage, reg);
         return gpu; }
     if (__builtin_expect(mtl_ub_snap_mode() != 0, 1)) return ub_snap(u->addr, ul, u->size, gpu, use);
+    if (__builtin_expect(g_rw_cur != NULL, 0)) mtl_rw_check(u->addr, ul, "uniform buffer", 0xff, NULL);   // DM_NVN_UB_SNAP=0: read from memory as the GPU runs
     return gpu;
 }
 // The uniform slots' bound sizes (DMSH_CBSIZE_BANK), which the translator's reads at computed offsets compare with: one past its slot's size, rounded up to 256 bytes (ub_bound), gives 0, as on Maxwell. 0 for an unbound slot,
@@ -25138,6 +25490,9 @@ static void draw_issue(__unsafe_unretained id en, MTLPrimitiveType mp, int prim,
         }
         uint64_t gpu, rem = 0;
         if (!ib_gpu_addr(di->ibuf, (uint64_t)di->count * (di->itype == 1 ? 2 : 4), &gpu, &rem)) { RED_ONCE(22, "index buffer is in no memory pool"); return; }
+        { int32_t dp[5] = { di->prim, di->itype, di->count, di->base_vertex, di->instances }; uint64_t bytes = (uint64_t)di->count * (di->itype == 1 ? 2 : 4);   // DM_NVN_RW_DETECT / DM_NVN_VB_SNAP: read from memory as the GPU runs
+          mtl_rw_check(di->ibuf, bytes, "index buffer", 0xff, dp);
+          if (mtl_vb_snap_on()) { uint64_t c = vbs_copy(di->ibuf, bytes, -1); if (c) { gpu = c; rem = bytes; mtl_rw_copied(di->ibuf); } } }
         if (di->count) enc_r_draw_indexed(en, mp, di->count, di->itype == 1 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32, gpu, rem,
                 di->instances ? di->instances : 1, di->base_vertex, di->base_instance);
     }

@@ -17,13 +17,18 @@ typedef struct nq_node {
     tex_t texture; double period; int crop[4]; unsigned present_flags;   // NQ_PRESENT: HDR and origin when the game queued the frame
     mtl_ubq *ubq;     // NQ_COMMANDS: submit-time uniform snapshots in pooled GPU buffers (mtl_ubq_take)
     mtl_b2tq *b2tq;   // NQ_COMMANDS: submit-time buffer-to-texture upload snapshots in pooled GPU buffers (mtl_b2tq_take)
+    unsigned seq, rw_n;   // its place among the job's nodes: the table's ranges bound behind a wait (j->rw) are taken as the node they were recorded in is reached; rw_n: the table's entries when it was published
 } nq_node;
 typedef struct nq_owned { struct nq_owned *next; unsigned kind; uint64_t data[]; } nq_owned;
 // An empty open job stays at the head of its queue until more nodes arrive.
 typedef struct nq_job { struct nq_job *next; nq_node *first, *last; nq_receipt *receipt; nq_owned *owned; nvn_hmap objects; uint64_t frame, submitted;
-    nq_node *staged_first, *staged_last; int open, waits; } nq_job;
+    nq_node *staged_first, *staged_last; int open, waits;
+    nq_rw *rw;         // the CPU-written ranges its submissions bind with no copy at submit, hashed where they are recorded and looked at again as their draws are encoded (nq_rw_rec, mtl_rw_*)
+    unsigned nseq;     // the sequence of the last node appended
+} nq_job;
 static void nq_job_free(nq_job *j) {
     for(nq_owned *o=j->owned,*next;o;o=next) { next=o->next; if(o->kind==CAP_K_PROG) mtl_prog_unpin((prog_t *)o->data); else if(o->kind==CAP_K_TEX) mtl_tex_unpin(((tex_t *)o->data)->serial); free(o); }
+    if(j->rw) mtl_rw_free(j->rw);
     free(j->objects.keys); free(j->objects.vals); free(j);
 }
 static int nq_snapshot_address(void *ctx,uint64_t *field,uint64_t len,int writable) { (void)ctx;(void)field;(void)len;(void)writable;return 1; }
@@ -205,7 +210,8 @@ static void *nq_worker(void *unused) {
                 j=q->first; if(!j) continue; n=j->first;
                 if(!n && j->open) continue;   // a streamed submission still being copied: its next node is not published yet
                 if(!n) { nq_publish(j->receipt,q->physical); q->first=j->next; if(!q->first) q->last=NULL; nq_put(j->receipt);
-                    pthread_mutex_unlock(&nq_mu); pthread_mutex_lock(&g_sub_mu); void *pool=objc_autoreleasePoolPush(); nq_job_free(j); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu); pthread_mutex_lock(&nq_mu); goto scan_again; }
+                    pthread_mutex_unlock(&nq_mu); pthread_mutex_lock(&g_sub_mu); void *pool=objc_autoreleasePoolPush(); { nq_rw *rw = j->rw; j->rw = NULL; mtl_rw_retire(rw, q->physical); }   // watched while the GPU has not completed the job's last command buffer (DM_NVN_RW_DETECT)
+                    nq_job_free(j); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu); pthread_mutex_lock(&nq_mu); goto scan_again; }
                 if(n->kind==NQ_EVENT && n->event) {
                     uint64_t predecessor=nq_event_pending(n->event);
                     if(!n->waiting) n->event_predecessor=predecessor;
@@ -275,7 +281,7 @@ static void *nq_worker(void *unused) {
                 uint64_t handle=(uintptr_t)n->bytes;
                 nvn_cap_submit(1,&handle);
                 mtl_sub_begin(); mtl_sub_ready(j->submitted>q->wait_passed?j->submitted:q->wait_passed); nvn_ft_poll();
-                mtl_exec_rest(NULL,0); mtl_ubq_set(n->ubq); mtl_b2tq_set(n->b2tq, n->bytes); mtl_exec(n->bytes); mtl_b2tq_set(NULL, NULL); mtl_ubq_set(NULL); fence=mtl_sub_commit();
+                mtl_exec_rest(NULL,0); mtl_ubq_set(n->ubq); mtl_rw_set(j->rw, n->seq, n->rw_n); mtl_b2tq_set(n->b2tq, n->bytes); mtl_exec(n->bytes); mtl_b2tq_set(NULL, NULL); mtl_rw_set(NULL, 0, 0); mtl_ubq_set(NULL); fence=mtl_sub_commit();
             } else {
                 nvn_cap_present(&n->texture,n->crop);
                 present=mtl_present(&n->texture,n->period,n->crop,n->present_flags,&copy); mtl_tex_unpin(n->texture.serial);
@@ -294,6 +300,7 @@ static void nq_start(void) { pthread_t t; if(pthread_create(&t,NULL,nq_worker,NU
 static nq_node *nq_append(nq_job *j,unsigned kind) {
     nq_node *n=calloc(1,sizeof *n); if(!n) die("queue continuation allocation failed");
     n->kind=kind;
+    n->seq=++j->nseq;
     if(kind==NQ_COMMANDS) nq_buf_take(n);
     if(j->staged_last) j->staged_last->next=n; else j->staged_first=n;
     j->staged_last=n;
@@ -305,6 +312,7 @@ static nq_node *nq_append(nq_job *j,unsigned kind) {
 static void nq_publish_staged(nq_job *j) {
     if(!j->staged_first) return;
     for(nq_node *n=j->staged_first;n;n=n->next) {
+        if(j->rw) n->rw_n=j->rw->n;   // the producer's entries so far: what the worker may hash as it reaches the node (mtl_rw_set)
         if(n->sync_source) {
             if(n->kind==NQ_FENCE) nq_set_sync((sync_t *)n->sync_source,n->receipt);
             else nq_snapshot_sync(n,n->sync_source);
@@ -364,9 +372,30 @@ static inline void nq_ubq_rec(nq_node *n, const uint8_t *p, op_hdr h) {
     } else if (h.op == OP_BIND_UBO && h.size >= 8 + sizeof(p_bind_buf)) {
         p_bind_buf b; memcpy(&b, p + 8, sizeof b); addr = b.addr; size = b.size;
     } else return;
-    if (!addr || !size || size > 4096) return;
+    if (!addr || !size || size > mtl_ub_snap_max()) return;
     if (!n->ubq && !(n->ubq = mtl_ubq_begin())) return;
     mtl_ubq_take(n->ubq, addr, size);
+}
+// The job's table of CPU-written ranges (mtl_rw_rec, nvn_mtl.m): the bindings a draw reads with no copy taken at submit. A uniform the submission copies at submit is read
+// from that copy; one over that size limit (read when the GPU runs), or bound behind a wait in the submission (copied as its draw is encoded, or read when the GPU runs over the
+// limit), a vertex buffer's bound range (always read when the GPU runs) and an indexed draw's index range are hashed where they are bound: at submit while no wait comes ahead
+// in the submission, else as the node they were recorded in is reached (the game may write before a wait passes)
+static inline int nq_rw_op(uint32_t op) { return op == OP_BIND_UBO || op == OP_BIND_UBO_SMALL || op == OP_BIND_VBUF || op == OP_BIND_VBUF1 || op == OP_DRAW_IDX; }
+static void nq_rw_rec(nq_job *j, nq_node *n, const uint8_t *p, op_hdr h) {
+    if (!j->rw) return;
+    const uint8_t *a = p + 8;
+    const int now = !j->waits && !atomic_load_explicit(&nq_pending_events, memory_order_acquire);   // nothing ahead to wait for: hashed as bound (the game may write before a wait passes)
+    if (h.op == OP_BIND_UBO_SMALL || h.op == OP_BIND_UBO) {
+        p_bind_buf tb; const p_bind_buf *b = bind_buf_rec(h.op, a, &tb);
+        if (b->addr && b->size && !(mtl_ub_snap_mode() >= 2 && !j->waits && b->size <= mtl_ub_snap_max()))
+            mtl_rw_rec(j->rw, b->addr, b->size, j->waits ? RW_UBO_WAIT : RW_UBO_BIG, n->seq, now);
+    } else if ((h.op == OP_BIND_VBUF && h.size >= 8 + sizeof(p_bind_vbuf)) || h.op == OP_BIND_VBUF1) {
+        p_bind_vbuf tv; const p_bind_vbuf *b = vbuf_rec(h.op, a, &tv);
+        for (int i = 0; i < b->n && i < 16; i++) mtl_rw_rec(j->rw, b->r[i].address, b->r[i].size, RW_VERTEX, n->seq, now);
+    } else if (h.op == OP_DRAW_IDX) {
+        p_draw_idx td; const p_draw_idx *d = draw_idx_rec(a, h.size, &td);
+        if (!d->ind && !d->mdi_cnt && d->count > 0 && (unsigned)d->itype <= 2) mtl_rw_rec(j->rw, d->ibuf, (uint64_t)d->count << d->itype, RW_INDEX, n->seq, now);
+    }
 }
 // One record of a recording, copied into the job (its object pointers snapshotted); waits and fences cut the job. A signal does not: its value is published when the commands
 // it is among complete (mtl_sub_event), and a wait on it is ordered by that value or, while it is in flight, by the fence of those commands (nq_event_write), so the node keeps
@@ -404,6 +433,7 @@ static void nq_record_one(nq_job *j,const uint8_t *p,op_hdr h) {
                 }
             }
         }
+        if(nq_rw_op(h.op)) nq_rw_rec(j, n, p, h);
         if(h.op==OP_SIGNAL_EVENT) {
             nq_signal sig; memcpy(&sig.event,a,8); memcpy(&sig.mode,a+8,4); memcpy(&sig.value,a+12,4); nq_signal_add(n,sig);
         }
@@ -426,10 +456,12 @@ static void nq_flatten(nq_job *j,const uint8_t *list) {
                 const uint8_t *run = p;
                 const int snap = ubq && !j->waits;
                 if(snap && (h.op == OP_BIND_UBO_SMALL || h.op == OP_BIND_UBO)) nq_ubq_rec(cur, p, h);
+                if(j->rw && nq_rw_op(h.op)) nq_rw_rec(j, cur, p, h);
                 p += h.size;
                 have = nvn_piece_record(list,v,p,pe,&h);
                 while(have && nq_is_plain_op(h.op)) {
                     if(snap && (h.op == OP_BIND_UBO_SMALL || h.op == OP_BIND_UBO)) nq_ubq_rec(cur, p, h);
+                    if(j->rw && nq_rw_op(h.op)) nq_rw_rec(j, cur, p, h);
                     p += h.size;
                     have = nvn_piece_record(list,v,p,pe,&h);
                 }
@@ -450,7 +482,7 @@ static void nq_flatten(nq_job *j,const uint8_t *list) {
                     int want_ubq = snap && (opc == OPC_UBO || (opc == OPC_BUFS && ((h.op >> 8) & 0x3f) == OP_BIND_UBO_SMALL));
                     uint8_t *d0 = dst;
                     dst += rec_expand_h(h, p, dst);
-                    if(want_ubq) for(uint8_t *q = d0; q + 8 <= dst; ) { op_hdr x; memcpy(&x, q, 8); if(x.size < 8) break; nq_ubq_rec(cur, q, x); q += x.size; }
+                    if(want_ubq || j->rw) for(uint8_t *q = d0; q + 8 <= dst; ) { op_hdr x; memcpy(&x, q, 8); if(x.size < 8) break; if(want_ubq) nq_ubq_rec(cur, q, x); if(j->rw && nq_rw_op(x.op)) nq_rw_rec(j, cur, q, x); q += x.size; }
                     p += h.size;
                     have = nvn_piece_record(list,v,p,pe,&h);
                 } while(have && rec_compact(h.op));
@@ -469,7 +501,7 @@ static void nq_enqueue(nq_queue *q,nq_job *j) { if(q->last) q->last->next=j; els
 // Publish the job before copying so the worker can replay closed nodes while
 // the game thread still owns the recording and copies its remaining commands.
 void nvn_queue_submit(queue_t *q,int count,const uint64_t *handles) {
-    pthread_once(&nq_once,nq_start); nq_job *j=calloc(1,sizeof *j); if(!j) die("queue job allocation failed"); j->receipt=nq_new();
+    pthread_once(&nq_once,nq_start); nq_job *j=calloc(1,sizeof *j); if(!j) die("queue job allocation failed"); j->receipt=nq_new(); j->rw=mtl_rw_new();
     j->objects.klen=16; j->frame=dm_nvn_frame_count(); j->submitted=guest_ns();
     if (atomic_load_explicit(&nq_pending_events, memory_order_acquire)) j->waits = 1;   // an unresolved WaitEvent / GL sync ahead lets CPU/GL write uniforms before signaling
     // No scheduler lock while copying descriptors or resolving shader libraries.
