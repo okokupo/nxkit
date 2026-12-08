@@ -66,6 +66,7 @@ uint32_t mtl_ub_snap_max(void);      // DM_NVN_UB_SNAP_MAX=<bytes>: the largest 
 int mtl_rw_on(void);                 // DM_NVN_RW_DETECT: 0 off; otherwise on (the default), each of uniforms and vertex / index ranges hashed up to 1 MiB a submission; <n> of 16 or more: n KiB
 nq_rw *mtl_rw_new(void);             // a job's table (NULL when the detector is off)
 void mtl_rw_free(nq_rw *t);
+uint32_t mtl_rw_n(nq_rw *t);         // the table's entries recorded so far (read by its producer as it publishes a node: nvn_queue.inc nq_publish_staged)
 void mtl_rw_rec(nq_rw *t, uint64_t addr, uint64_t len, unsigned kind, unsigned seq, int now);   // game thread: a bound range, recorded in the node of sequence seq; now: hashed here (no wait ahead)
 void mtl_rw_set(nq_rw *t, unsigned seq, unsigned n);   // replay thread: the job's table while its node of sequence seq is encoded (n: the table's entries when the node was published); NULL ends the node
 void mtl_rw_check(uint64_t addr, uint64_t len, const char *what, uint8_t stream, const int32_t *dp);   // replay thread: a draw reads [addr, addr + len) from memory as the GPU runs

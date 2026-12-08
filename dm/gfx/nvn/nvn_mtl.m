@@ -20181,6 +20181,7 @@ void mtl_rw_free(nq_rw *t) {
     if (!t) return;
     pthread_mutex_lock(&g_rw_mu); rw_free_locked(t); pthread_mutex_unlock(&g_rw_mu);
 }
+uint32_t mtl_rw_n(nq_rw *t) { return t ? t->n : 0; }   // the table's entries recorded so far (nvn_queue.inc nq_publish_staged): the game thread alone records them
 static inline uint64_t rw_mix(uint64_t h, uint64_t x) { h ^= x; h *= UINT64_C(0x9E3779B97F4A7C15); return h ^ (h >> 29); }
 static uint64_t rw_hash(const uint8_t *p, size_t n) {
     uint64_t h = UINT64_C(0x4E06DF4BBDF9B7C9) ^ n;

@@ -312,7 +312,7 @@ static nq_node *nq_append(nq_job *j,unsigned kind) {
 static void nq_publish_staged(nq_job *j) {
     if(!j->staged_first) return;
     for(nq_node *n=j->staged_first;n;n=n->next) {
-        if(j->rw) n->rw_n=j->rw->n;   // the producer's entries so far: what the worker may hash as it reaches the node (mtl_rw_set)
+        if(j->rw) n->rw_n=mtl_rw_n(j->rw);   // the producer's entries so far: what the worker may hash as it reaches the node (mtl_rw_set)
         if(n->sync_source) {
             if(n->kind==NQ_FENCE) nq_set_sync((sync_t *)n->sync_source,n->receipt);
             else nq_snapshot_sync(n,n->sync_source);
