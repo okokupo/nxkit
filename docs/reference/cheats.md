@@ -202,7 +202,7 @@ The host side is what [docs/development.md, Cheats](../development.md#cheats) st
 
 | Point | Switch (Atmosphère 1.12.1) | Host (development.md) | | Consequence for a player |
 |---|---|---|---|---|
-| File name and place | `/atmosphere/contents/<program id>/cheats/<build id>.txt` | same name, in a flat folder or the Atmosphère tree | same | Files from cheat sites drop in unchanged. |
+| File name and place | `/atmosphere/contents/<program id>/cheats/<build id>.txt` | same name, in a flat folder or the Atmosphère tree (on iOS also searched for by name under the app's `Documents/mods/romfs`, the ModHub mod manager's folder, when the cheats folder has none) | same | Files from cheat sites drop in unchanged. |
 | A file with prose, comments or a bad word | whole file rejected, nothing runs; a run of hex digits is cut into 8-digit words wherever whitespace falls | glued words are cut the same way; a line of prose (a token with a non-hex character, no words) is dropped, labels kept; a line mixing code and a non-code token, or holding hex digits that are not whole words (`0400000`, `dead beef`), turns only its cheat off (`malformed line N`) | different | A file that runs here can do nothing on a Switch; glued words run on both. |
 | Limits 0x80 / 0x100 / 0x400 | file rejected / nothing runs | reported, not enforced | different | Long cheat sets run here and not on a Switch. |
 | Enabled at load | master on; every cheat on (`dmnt_cheats_enabled_by_default`, default 1) | master on; others from `<build id>.enabled` and `DM_CHEATS_ON`; the default for a new file is not stated | different (as implied) | A new file starts with fewer cheats on than on a Switch. |

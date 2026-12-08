@@ -30,7 +30,7 @@ The iPhone and iPad app has the same file engine and a page of it in its in-game
 
 Switches:
 
-- `DM_CHEATS=<folder>`: cheats folder. Default `<DM_ROOT>/cheats` (the game's work folder); on iOS `cheats`, the app's `Documents/cheats`, when neither `DM_CHEATS` nor `DM_ROOT` is set (`main.m` `cheats_default`). `off` turns the engine off, whatever `DM_ROOT` is. A flat folder and the Atmosphère tree both work.
+- `DM_CHEATS=<folder>`: cheats folder. Default `<DM_ROOT>/cheats` (the game's work folder); on iOS `cheats`, the app's `Documents/cheats`, when neither `DM_CHEATS` nor `DM_ROOT` is set (`main.m` `cheats_default`). `off` turns the engine off, whatever `DM_ROOT` is. A flat folder and the Atmosphère tree both work. On iOS, with no file of the build there, the engine also takes the build's own file from ModHub's `Documents/mods/romfs` (searched by name through the first folder levels; another build's file is never taken from there), and saves the toggles in `Documents/cheats` as for any other file.
 - `DM_CHEATS_ANY_BUILD=1`: with no file of this build, load the folder's single `.txt` of another build with a `[RED]` warning that addresses may be wrong.
 - `DM_CHEATS_ON=<name>,…`: cheats turned on by name at launch (case-insensitive; the `<build ID>.enabled` states still apply).
 - `DM_CHEATS_DEBUG=1`: log every write the cheats make (cheat name, bytes, value, guest address), and with no file of this build the other-build `.txt` list.

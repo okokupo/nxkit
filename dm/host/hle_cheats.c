@@ -49,6 +49,7 @@
 //   - a load report (dm_cheats_report): counts, duplicate names, skipped lines, Atmosphère's size limits
 // Switches of this file:
 //   DM_CHEATS=<folder>      cheats folder (default <DM_ROOT>/cheats; the flat layout with the Atmosphère tree under it); off: none, whatever DM_ROOT is
+//                           (iPhone and iPad: with no file of the build in it, ModHub's Documents/mods/romfs is searched by name, collect_modhub)
 //   DM_CHEATS_ANY_BUILD=1   with no file of this build, load the folder's single .txt of another build, with a warning
 //   DM_CHEATS_ON=<n>,…      cheats turned on by name at launch (the menu's own toggle states stay what they were)
 //   DM_CHEATS_DEBUG=1       log every applied write (cheat name, where, value)
@@ -1392,6 +1393,47 @@ static void collect_dir(const char *dir_) {
     closedir(d);
 }
 
+// ModHub (LCModHub, the LiveContainer mod manager) has no cheat engine of its own: for an nxnative game it takes a
+// cheat archive for a RomFS mod and copies its files to Documents/mods/romfs/<path in the archive> less one wrapping
+// folder, and writes DM_ROMFS_OVERLAY for that folder in Documents/env.txt (never DM_CHEATS). So the build's file turns
+// up there as <build ID>.txt, cheats/<build ID>.txt, <title ID>/cheats/<build ID>.txt or under contents/<title ID>/ or
+// atmosphere/contents/<title ID>/, and is looked for by name through the first folder levels rather than in fixed places.
+// That folder is the app's Documents/mods/romfs (the working directory is Documents): the one DM_ROMFS_OVERLAY mounts.
+// Only a file named after exactly this build is taken, never another build's, which on a device that holds several games
+// is another game's: DM_CHEATS_ANY_BUILD and the menu's "another version" rows never see this folder. Of several copies
+// the one with the shortest path wins (ties by name), and the cheats folder's own file wins over all of them (load_all)
+#if TARGET_OS_IPHONE
+#define MODHUB_DIR "mods/romfs"   // ModHub's folder for a generic nxnative game (LCMHHostBridge.m), relative to Documents
+#define MODHUB_DEPTH 4            // folder levels listed (atmosphere/contents/<title ID>/cheats, with one wrapping folder too many)
+#define MODHUB_DIRS 20000         // folders listed at most, that a large RomFS mod never holds up the launch
+static char g_modhub_path[2048]; static int g_modhub_depth;   // the best file found in the ModHub folder, and how deep it lies
+static int g_modhub_dirs, g_modhub_seen;   // folders listed so far; the ModHub folder is there
+static void collect_modhub(const char *dir_, int depth) {
+    DIR *d = opendir(dir_);
+    if (!d) return;
+    g_modhub_seen = 1;
+    struct dirent *e;
+    while ((e = readdir(d)) && g_modhub_dirs < MODHUB_DIRS) {
+        if (e->d_name[0] == '.') continue;
+        unsigned t = e->d_type;
+        int sub = t == DT_DIR, file = t == DT_REG;
+        char p[2048]; snprintf(p, sizeof p, "%s/%s", dir_, e->d_name);
+        if (t == DT_UNKNOWN || t == DT_LNK) {   // the type left out of the entry, or a link: read it from the file itself
+            struct stat st;
+            if (stat(p, &st)) continue;
+            sub = S_ISDIR(st.st_mode); file = S_ISREG(st.st_mode);
+        }
+        size_t n = strlen(e->d_name);
+        if (file && n > 4 && !strcasecmp(e->d_name + n - 4, ".txt") && name_is_build(e->d_name, g_build)) {   // a .txt, as collect_dir has it
+            if (!g_modhub_path[0] || depth < g_modhub_depth || (depth == g_modhub_depth && strcmp(p, g_modhub_path) < 0)) {
+                snprintf(g_modhub_path, sizeof g_modhub_path, "%s", p); g_modhub_depth = depth;
+            }
+        } else if (sub && depth < MODHUB_DEPTH) { g_modhub_dirs++; collect_modhub(p, depth + 1); }
+    }
+    closedir(d);
+}
+#endif
+
 // The whole file, with a header glued to a code word ("00000008[Next]": a whole 8-hex-digit word at the start of the line
 // or after a space) moved to a piece of its own (a '\v' break, which parse_file splits on without counting a line); NULL
 // when it cannot be read or is larger than FILE_MAX (no cheat file is). The caller frees it
@@ -1777,12 +1819,21 @@ static void load_all(void) {
     sources_scan();
     char dirs[3][1024]; int nd = scan_dirs(dirs);
     for (int i = 0; i < nd; i++) collect_dir(dirs[i]);
+#if TARGET_OS_IPHONE
+    // then ModHub's folder, after every candidate of the cheats folder: its file is the fallback, one candidate at most
+    const int nlocal = g_ncand; g_modhub_path[0] = 0; g_modhub_dirs = g_modhub_seen = 0;
+    collect_modhub(MODHUB_DIR, 0);
+    if (g_modhub_path[0] && g_ncand < CAND_MAX) snprintf(g_cand[g_ncand++], 2048, "%s", g_modhub_path);
+#endif
     if (!g_build[0]) { LOG("[RED] cheats: the main NSO has no build ID, so no file can be picked from %s", g_dir); return; }
     int pick = -1, other = 0;   // pick = the matching candidate; other = when a non-matching one is used by DM_CHEATS_ANY_BUILD
     int nbuild = 0, lone = -1;  // the candidates named after a build ID, and the last of them: DM_CHEATS_ANY_BUILD takes the
                                 // single such file, never a readme.txt that collect_dir listed beside it
     for (int i = 0; i < g_ncand; i++) {   // the whole list is walked: the build's file may lie after an "another version" one
         const char *nm = strrchr(g_cand[i], '/') + 1;
+#if TARGET_OS_IPHONE
+        if (i >= nlocal) { if (pick < 0) pick = i; continue; }   // ModHub's candidate is this build's own file, or none is listed: never an "another version" row, never DM_CHEATS_ANY_BUILD's lone file
+#endif
         int hex = name_hex16(nm);
         if (!hex) continue;
         nbuild++; lone = i;
@@ -1802,6 +1853,9 @@ static void load_all(void) {
     }
     if (pick < 0 && !(g_any && nbuild == 1)) {
         LOG("cheats: %s: no file for build %s", g_dir, g_build);
+#if TARGET_OS_IPHONE
+        if (g_modhub_seen) LOG("cheats: %s: no file for build %s in ModHub's folder %s either", g_dir, g_build, MODHUB_DIR);
+#endif
         if (g_nothers && atomic_load(&g_dbg)) {   // the menu's "another version" rows, this file's context
             char list[OTHER_MAX * 18]; list[0] = 0;
             for (int i = 0; i < g_nothers; i++) { strlcat(list, " ", sizeof list); strlcat(list, g_others[i], sizeof list); }
@@ -1814,6 +1868,14 @@ static void load_all(void) {
     if (pick < 0) { pick = lone; other = 1; }   // DM_CHEATS_ANY_BUILD and a single file of another build: load it
     g_nothers = 0;   // a file is loaded (this build's own, or DM_CHEATS_ANY_BUILD's): no "another version" rows
     snprintf(g_path, sizeof g_path, "%s", g_cand[pick]);
+#if TARGET_OS_IPHONE
+    if (pick >= nlocal) {   // ModHub's file: said so here, and the cheats folder is made for the toggles, which are saved in it (<build>.enabled) whatever file is loaded
+        LOG("cheats: %s: no file for build %s there, loading ModHub's %s", g_dir, g_build, g_path);
+        char pd[1024]; snprintf(pd, sizeof pd, "%s", g_dir);
+        for (char *s = pd + 1; *s; s++) if (*s == '/') { *s = 0; mkdir(pd, 0775); *s = '/'; }   // level by level: one that exists fails harmlessly
+        mkdir(pd, 0775);
+    }
+#endif
     // The writable alias of main is mapped once a cheat file is actually picked, not at init merely because DM_ROOT is
     // set: a run without cheats would otherwise always map a second image of main and log a line for it. At init the
     // pick happens before the guest starts; a later "Reload cheats" retries only when no alias mapped the first time
