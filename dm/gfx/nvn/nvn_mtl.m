@@ -3449,6 +3449,9 @@ struct mtl_b2tq {
 static b2tq_slab *g_b2tq_pool, *g_b2tq_cur;
 static unsigned g_b2tq_slabs_live, g_b2tq_nfree;
 static uint64_t g_b2tq_live_bytes, g_b2tq_slabs_made, g_b2ts_used, g_b2ts_gpu;
+// Every buffer-to-texture copy is accounted for the window log (hle_nvn.c, mtl_b2t_stats): at submit, a wait ahead of it in the submission or its source refused by mtl_b2tq_take;
+// at replay, a snapshot taken as the copy was encoded (b2t_late_copy) or the source read live at GPU time. The submit-side ones are counted on game threads
+static _Atomic uint64_t g_b2t_n_wait, g_b2t_n_ref; static uint64_t g_b2ts_late, g_b2ts_live;
 static mtl_b2tq *g_b2tq_free;
 static mtl_b2tq *g_b2tq_cur_tab;          // replay thread only: node being encoded
 static const uint8_t *g_b2tq_cur_base;    // replay thread only: n->bytes base for rec_off lookup
@@ -3599,6 +3602,18 @@ void mtl_b2tq_set(mtl_b2tq *t, const uint8_t *cmd_base) {
     g_b2tq_cur_tab = t;
     g_b2tq_cur_base = cmd_base;
     if (t) t->cur = 0;
+}
+unsigned mtl_b2tq_n(const mtl_b2tq *t) { return t ? t->n : 0; }
+void mtl_b2t_not_taken(int why) { atomic_fetch_add_explicit(why == 2 ? &g_b2t_n_wait : &g_b2t_n_ref, 1, memory_order_relaxed); }
+// DM_NVN_B2T_SNAP_WAIT=1: the submit-time snapshot is taken behind a wait in the submission too (nvn_queue.inc nq_record_one), for a game known to fill a copy's source before it submits
+int mtl_b2t_snap_wait(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("DM_NVN_B2T_SNAP_WAIT"); v = e && atoi(e); if (v) MLOG("DM_NVN_B2T_SNAP_WAIT=1: a buffer-to-texture source is snapshotted at submit behind a wait in the submission too"); }
+    return v;
+}
+void mtl_b2t_stats(uint64_t *c) {
+    c[0] = atomic_load_explicit(&g_b2t_n_wait, memory_order_relaxed); c[1] = atomic_load_explicit(&g_b2t_n_ref, memory_order_relaxed);
+    c[2] = g_b2ts_used; c[3] = g_b2ts_gpu; c[4] = g_b2ts_late; c[5] = g_b2ts_live;
 }
 void mtl_b2tq_release(mtl_b2tq *t, uint64_t fence) {
     if (!t) return;
@@ -6794,6 +6809,14 @@ static NSUInteger tbuf_view_align(MTLPixelFormat pf) {
     return tbuf_align(a > l ? a : l);
 }
 static uint32_t tbuf_lead(int tid, id<MTLTexture> t);
+// DM_NVN_LINEAR_UPLOAD=1: a linear texture over a pool the CPU can write is no view on the pool's buffer, which the GPU samples live at execution time, but a host texture taken from its
+// storage and again after each CPU write (the path of rows no view can take, below and in tex_mtl_), for a game that decodes into one and fills it again once it has submitted the
+// draws (as it may on the console, where the GPU reads at once): each write then costs a page fault and each frame an upload
+static int linear_upload_on(const tex_t *t) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("DM_NVN_LINEAR_UPLOAD"); v = e && atoi(e); if (v) MLOG("DM_NVN_LINEAR_UPLOAD=1: a linear texture over a pool the CPU can write is uploaded from its storage and again after each CPU write, not sampled from the pool live"); }
+    return v && t->pool && !(t->pool->flags & (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_VIRTUAL));
+}
 static int linear_fit(const tex_t *t, uint32_t *pf, void **mb, uint64_t *mo, size_t *row) {
     // LINEAR_RENDER_TARGET is a linear layout too (SMBW's sky colour ramps: four 64×1 RGBA16F, written by the CPU every frame). Also in a pool the CPU cannot access, whose buffer holds what
     //   its storage held at creation (see tex_init_fill): Rhythm Heaven Groove's 228 linear R8 textures (sprite masks), read from files into CPU_NO_ACCESS pools, were private textures of zeros
@@ -6815,6 +6838,7 @@ static int linear_fit(const tex_t *t, uint32_t *pf, void **mb, uint64_t *mo, siz
                                         (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, t->d.flags, (unsigned long long)*mo, *row, (unsigned long)al, n);
         return -1;
     }
+    if (linear_upload_on(t)) return -1;
     return 1;
 }
 // Whether a linear texture's storage holds its content, so that one no view can take is uploaded from there and again after each CPU write (tex_mtl_), and read there (mtl_read_texels).
@@ -6838,6 +6862,7 @@ static id<MTLTexture> tex_linear(const tex_t *t, int *unmapped) {
     uint32_t pf = 0; void *mb; uint64_t mo; size_t row;
     int fit = linear_fit(t, &pf, &mb, &mo, &row);
     if (fit == -2) { if (unmapped) *unmapped = 1; return nil; }
+    if (fit == -1 && linear_upload_on(t)) return nil;   // DM_NVN_LINEAR_UPLOAD: taken from its storage instead (tex_mtl_)
     if (fit == -1) RED_ONCE(65, "linear texture %ux%u format %#x flags %#x: rows of %zu bytes no view can take, a private texture the CPU's writes do not reach (the GPU wrote its storage, or first used off the submit thread)",
                             t->d.width, t->d.height, t->d.format, t->d.flags, row);
     if (fit != 1) return nil;
@@ -26187,6 +26212,32 @@ static int b2tq_find_clean(const p_copy_b2t *c, size_t bytes, __strong id<MTLBuf
     *out_off = e->off;
     return 1;
 }
+// A copy without a submit-time snapshot (DM_NVN_B2T_SNAP takes one only while no wait comes ahead of it in the submission, as the game may still write the source before the
+// wait passes) read its source live at GPU time, the last moment the host could read it: the encoding and the commit come between (an encode thread's block of records, the
+// queue's own start), and a game that fills the source again once it has submitted the copy, as it may on the console where the GPU takes a submission at once, had those later
+// bytes read for this one: a frame with rows of the next upload in it. The copy is encoded here, after the waits before it have passed and in the order of the GPU writes recorded
+// before it, so its source as of now is what the console's GPU read at the submit, as near as the host gets: copied into the frame arena. A source the GPU wrote, or may have,
+// stays live, in strict GPU order (b2tq_find_clean's test, against the fence completed now). DM_NVN_B2T_LATE_SNAP=0 reads the source live again
+static int b2t_late_on(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("DM_NVN_B2T_LATE_SNAP"); v = !(e && !strcmp(e, "0")); if (!v) MLOG("DM_NVN_B2T_LATE_SNAP=0: a buffer-to-texture copy without a submit-time snapshot reads its source live at GPU time"); }
+    return v;
+}
+enum { B2T_LATE_MAX = 16u << 20 };   // a larger source keeps the live read: an upload of that size is no frame's staging
+static uint64_t g_b2t_late_lo, g_b2t_late_hi; static uint32_t g_b2t_late_flags;   // replay thread only: the pool span of the last source looked at
+static int b2t_late_copy(uint64_t addr, size_t bytes, __strong id<MTLBuffer> *buf, uint64_t *off) {
+    if (!bytes || bytes > B2T_LATE_MAX || !b2t_late_on()) return 0;
+    if (addr < g_b2t_late_lo || addr >= g_b2t_late_hi) {
+        if (!mtl_pool_span_flags(addr, &g_b2t_late_lo, &g_b2t_late_hi, &g_b2t_late_flags)) { g_b2t_late_lo = g_b2t_late_hi = 0; g_b2t_late_flags = 0; return 0; }
+    }
+    if ((g_b2t_late_flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) || bytes > g_b2t_late_hi - addr) return 0;
+    if (nvn_sparse_alias(addr, addr + bytes) || !nvn_host_readable(addr, bytes)) return 0;
+    if (g_sbw_over || g_pend_over || pend_hits(addr, bytes) || sbw_hits(addr, addr + bytes) || ubwp_since(addr, addr + bytes, g_done)) return 0;
+    id<MTLBuffer> ab; uint64_t ao = arena_alloc(bytes, &ab);
+    memcpy((uint8_t *)ab.contents + ao, (const void *)(uintptr_t)addr, bytes);
+    *buf = ab; *off = ao; g_b2ts_late++;
+    return 1;
+}
 static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
     if (!c->tex) return;
     id<MTLTexture> t = tex_mtl_all(c->tex); sparse_gpu_wrote(c->tex); tu_wrote(t);
@@ -26216,6 +26267,7 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
         void *mb;
         if (!mtl_addr(c->src, img * nz, &mb, &mo)) { RED_ONCE(23, "buffer→texture copy source is in no memory pool"); return; }
         sb = (__bridge id<MTLBuffer>)mb;
+        if (!b2t_late_copy(c->src, img * (size_t)nz, &sb, &mo)) g_b2ts_live++;
     }
     g_cut_copy = 1;
     if (is3d && passdump()) { const char *dd = getenv("DM_NVN_CBDUMP"); if (dd) {   // the source bytes of a 3D upload, beside the uniform dumps (F<frame>_c3d_<serial>.bin)

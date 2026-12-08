@@ -48,6 +48,10 @@ mtl_b2tq *mtl_b2tq_begin(void);
 void mtl_b2tq_take(mtl_b2tq *t, const void *copy_rec, uint32_t rec_size, uint32_t rec_off);
 void mtl_b2tq_seal(mtl_b2tq *t);
 void mtl_b2tq_set(mtl_b2tq *t, const uint8_t *cmd_base);
+unsigned mtl_b2tq_n(const mtl_b2tq *t);
+int mtl_b2t_snap_wait(void);          // DM_NVN_B2T_SNAP_WAIT=1: the submit-time snapshot behind a wait in the submission too
+void mtl_b2t_not_taken(int why);      // why 2: a wait ahead of the copy in the submission; 1: its source refused (pool, size, no slab)
+void mtl_b2t_stats(uint64_t *c);      // waits ahead, sources refused, snapshots used, refused for a GPU write, taken as encoded, read live
 void mtl_b2tq_release(mtl_b2tq *t, uint64_t fence);
 
 typedef struct {

@@ -393,11 +393,15 @@ static void nq_record_one(nq_job *j,const uint8_t *p,op_hdr h) {
             nq_as_snapshot(j,(p_as_build *)(n->bytes+offset+8));
         }
         if(!cap_rec_fields(h.op,n->bytes+offset+8,h.size,&nq_snapshot_ops,j)) die("queue snapshot: unknown command %u",h.op);
-        if(h.op==OP_COPY_B2T && !j->waits && mtl_b2t_snap_on() && offset<=UINT32_MAX) {
+        if(h.op==OP_COPY_B2T && mtl_b2t_snap_on() && offset<=UINT32_MAX) {
             const p_copy_b2t *copy=(const p_copy_b2t *)(n->bytes+offset+8);
             if(!(copy->flags & DM_COPY_SNAPSHOT)) {
-                if(!n->b2tq) n->b2tq=mtl_b2tq_begin();
-                if(n->b2tq) mtl_b2tq_take(n->b2tq, copy, h.size, (uint32_t)offset);
+                if(j->waits && !mtl_b2t_snap_wait()) mtl_b2t_not_taken(2);   // the game may still write the source before the wait passes: copied as the copy is encoded instead (b2t_late_copy)
+                else {
+                    if(!n->b2tq) n->b2tq=mtl_b2tq_begin();
+                    if(n->b2tq) { unsigned nb = mtl_b2tq_n(n->b2tq); mtl_b2tq_take(n->b2tq, copy, h.size, (uint32_t)offset); if(mtl_b2tq_n(n->b2tq)==nb) mtl_b2t_not_taken(1); }
+                    else mtl_b2t_not_taken(1);
+                }
             }
         }
         if(h.op==OP_SIGNAL_EVENT) {
