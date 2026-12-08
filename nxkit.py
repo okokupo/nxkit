@@ -22,7 +22,7 @@ NXNATIVE_REF = os.environ.get('NXNATIVE_REF', 'bbb8b7acfe47ffcca7bf392c3e2129123
 CONFIG = HERE / 'nxkit.local.json'     # home folder, repository and kit password (never committed: see .gitignore)
 APP = 'Payload/DmIOS.app/'             # the app folder inside the IPA (dm/ios/tools/build_ipa.sh)
 SYSDATA = APP + 'dm/sysdata/'          # system data archives from the player's own firmware (nxkit.py sysdata; the host's hle_fs.c mounts them, patch 0023)
-DEFAULT_LANG = 'zh-Hans'   # the language looked for first when --language is not given: a game that has Simplified Chinese (listed in its control data, or shipped unlisted and named in TITLE_LANGUAGES) is packed in it (2026-12-08, Chen: Chinese by default)
+DEFAULT_LANGS = ('zh-Hans', 'zh-Hant')   # the languages looked for in this order when --language is not given: a game that has Simplified Chinese is packed in it, one that has only Traditional Chinese in that (listed in its control data, or shipped unlisted and named in TITLE_LANGUAGES); a game with neither keeps en-US (2026-12-08, Chen: Chinese by default; Traditional Chinese added the same day for games that ship no Simplified Chinese)
 TITLE_LANGUAGES = {'01002CD00A51C000': ('zh-Hans',)}   # languages a game ships but does not list (its RomFS holds the language file): Baba Is You, Data/Languages/lang_zhcn.txt
 NEEDS_MAC = {   # what profile_guess.py shader_sources reports → why the build boots the game on a Mac
     'glslc_capture': 'it compiles shaders at run time, which the build captures by booting the game on a Mac GPU',
@@ -187,11 +187,11 @@ def decrypt(src, dst, password):
 # ---- PC: prepare the build kit ----
 def packed_language(app, want, asked, have):
     """The language to pack and the ones the kit's control data must list. app: the base title ID; want: --language's code (en-US when none was given); asked: --language was given;
-    have: the languages control.nacp lists. Without --language a game that has Simplified Chinese (listed, or shipped unlisted and named in TITLE_LANGUAGES) is packed in it.
+    have: the languages control.nacp lists. Without --language the first of DEFAULT_LANGS the game has is packed: Simplified Chinese, else Traditional Chinese (listed, or shipped unlisted and named in TITLE_LANGUAGES); with neither, want is kept.
     A language TITLE_LANGUAGES adds has to be listed in the kit's control data as well: the cloud's launcher settings offer what that file lists and would replace the default
     with the game's first language otherwise (dm/games/settings.py; build_ipa.sh "packing $LD, its first")"""
     extra = [c for c in TITLE_LANGUAGES.get(f'{app:016X}', ()) if c not in have]
-    if not asked and DEFAULT_LANG in have + extra: want = DEFAULT_LANG
+    if not asked: want = next((c for c in DEFAULT_LANGS if c in have + extra), want)   # the first of DEFAULT_LANGS the game has; none: want as given
     return want, extra
 
 
