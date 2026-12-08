@@ -191,6 +191,16 @@ static bool boot_switches(NSString *doc, NSString *res) {
 }
 
 static NSString *program_env(void);
+// Cheats are on by default: with neither DM_CHEATS nor DM_ROOT set (by an env file or the launch environment; an empty value counts as not set) the app's Documents/cheats is
+// the cheats folder, where Atmosphère .txt files go (the player's from the Files app, or a mod manager's). hle_cheats.c reads the folder when the host's modules are loaded, relative
+// to the working directory, which boot_env makes Documents just before. A value that is set stays as it is, DM_CHEATS=off included (hle_cheats.c: off, whatever DM_ROOT is).
+// With no file of the game's build in the folder nothing else happens: the host logs one line and never creates the folder (docs/frontends.md, Cheats: The iPhone and iPad)
+static void cheats_default(void) {
+    const char *cheats = getenv("DM_CHEATS"), *root = getenv("DM_ROOT");
+    if ((cheats && *cheats) || (root && *root)) return;
+    setenv("DM_CHEATS", "cheats", 1);
+    fprintf(stderr, "boot: env DM_CHEATS=cheats (default: neither DM_CHEATS nor DM_ROOT is set; Documents/cheats)\n");
+}
 static int boot_env(void) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *doc = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
@@ -208,6 +218,7 @@ static int boot_env(void) {
     bool switches_ok = boot_switches(doc, res);
     dm_session_events_init(doc.fileSystemRepresentation, NULL, 1);   // before program_env so a missing variant or RomFS writes boot_failed
     if (!switches_ok) { dm_session_events_end_boot_failed(); return 0; }
+    cheats_default();   // after the env files (a folder they name stays), before the host's early load reads DM_CHEATS
     front_hud_env();   // DM_METAL_HUD from the launch environment or an env file
     // On the M4 iPad Air, setting MTL_HUD_ENABLED at Play was too late. Apply the saved choice before UIApplicationMain (GitHub issue #840).
     const char *ignore_saved = getenv("DM_SAVED_CHOICES");

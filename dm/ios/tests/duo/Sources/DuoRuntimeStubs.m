@@ -114,6 +114,25 @@ void dm_switch2_motion_live(int on) { (void)on; }   // front_ios.m's live DM_SW2
 void dm_switch2_paddle_live(const char *env, const char *value) { (void)env; (void)value; }   // GameMenu.swift / front_ios.m: a back paddle slot changed (pad_switch2_apple.m)
 void dm_switch2_stop(void) {}   // DmGamepad.m dm_switch2_live: the startup screen's Switch 2 controllers switch was turned off (pad_switch2_apple.m)
 void dm_d3_flags_write(void) {}   // front_ios.m's live DM_CHEAT_* / DM_SEASON_* settings: no guest runs here, so there is no flag table (loader.c's non-D3 build has the same empty body)
+// CheatsPage.swift: the cheats engine's accessors (hle_cheats.c), declared as dm.h has them. No game runs here, so there is no cheat file: an empty folder (the gear menu's 金手指 row
+// waits for one), no build, no rows, nothing to switch
+const char *dm_cheats_dir_path(void) { return ""; }
+const char *dm_cheats_build(void) { return ""; }
+const char *dm_cheats_version(void) { return ""; }
+int dm_cheats_found(void) { return 0; }
+int dm_cheats_ncheats(void) { return 0; }
+int dm_cheats_nothers(void) { return 0; }
+const char *dm_cheats_other(int i) { (void)i; return ""; }
+int dm_cheats_master(void) { return 1; }
+void dm_cheats_master_set(int on) { (void)on; }
+const char *dm_cheat_name_at(int i) { (void)i; return ""; }
+const char *dm_cheat_why_at(int i) { (void)i; return ""; }
+const char *dm_cheat_section_at(int i) { (void)i; return ""; }
+int dm_cheat_kind_at(int i) { (void)i; return 2; }
+int dm_cheat_flags_at(int i) { (void)i; return 0; }
+int dm_cheat_on_at(int i) { (void)i; return 0; }
+void dm_cheat_toggle(int i) { (void)i; }
+void dm_cheats_reload(void) {}
 
 int front_ios_boot_ok(void) { return 1; }
 void front_ios_boot(void) {}

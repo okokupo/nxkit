@@ -1,7 +1,7 @@
 // Atmosphère-format cheat codes (the dmnt cheat VM) applied to the running game: the `.txt` files that cheat sites share as
 // atmosphere/contents/<title ID>/cheats/<build ID>.txt, loaded by the first 16 hex digits (8 bytes) of the main NSO's
 // build ID (dm_main_build(), from the rewriter's fixups header). The Mac front end shows them in the window's Cheats menu
-// and panel (front_mac.m); toggles are remembered per build in <build>.enabled in the cheats folder and restored at the next launch,
+// and panel (front_mac.m), the iOS in-game menu in its 金手指 page (CheatsPage.swift); toggles are remembered per build in <build>.enabled in the cheats folder and restored at the next launch,
 // and an external front end's change to that file or to the master flag while the game runs is followed within half a second (watch_tick).
 // The host applies the enabled cheats once per presented frame (hle_os.c dm_guest_frame_tick -> dm_cheats_present) and at a fixed
 // ~60 Hz from its own thread when the game is not presenting (window minimized, graphics suspended, start-up).
@@ -48,7 +48,7 @@
 //     file) of a build without <build>.enabled takes its toggles from the newest other build's compiled from the same source
 //   - a load report (dm_cheats_report): counts, duplicate names, skipped lines, Atmosphère's size limits
 // Switches of this file:
-//   DM_CHEATS=<folder>      cheats folder (default <DM_ROOT>/cheats; the flat layout with the Atmosphère tree under it)
+//   DM_CHEATS=<folder>      cheats folder (default <DM_ROOT>/cheats; the flat layout with the Atmosphère tree under it); off: none, whatever DM_ROOT is
 //   DM_CHEATS_ANY_BUILD=1   with no file of this build, load the folder's single .txt of another build, with a warning
 //   DM_CHEATS_ON=<n>,…      cheats turned on by name at launch (the menu's own toggle states stay what they were)
 //   DM_CHEATS_DEBUG=1       log every applied write (cheat name, where, value)
@@ -1866,7 +1866,9 @@ void dm_cheats_init(void) {
     atomic_store(&g_dbg, !!getenv("DM_CHEATS_DEBUG"));
     const char *e = getenv("DM_CHEATS_ANY_BUILD"); g_any = e && *e && atoi(e) != 0;
     e = getenv("DM_CHEATS");
-    if (e && *e) snprintf(g_dir, sizeof g_dir, "%s", e);
+    int explicit_off = 0;
+    if (e && *e && !strcasecmp(e, "off")) explicit_off = 1;   // DM_CHEATS=off: no folder, whatever DM_ROOT is (the way to turn cheats off in an app that defaults the folder, main.m cheats_default)
+    else if (e && *e) snprintf(g_dir, sizeof g_dir, "%s", e);
     else { e = getenv("DM_ROOT"); if (e && *e) snprintf(g_dir, sizeof g_dir, "%s/cheats", e); }
     snprintf(g_tid, sizeof g_tid, "%016llX", (unsigned long long)DM_GAME_PROGRAM_ID);
     // g_build: the main NSO's first 16 hex digits, upper case like the menu and the brief state them; the candidate
@@ -1887,7 +1889,7 @@ void dm_cheats_init(void) {
         }
         free(dup);
     }
-    if (!g_dir[0]) { LOG("cheats: off (neither DM_CHEATS nor DM_ROOT is set)"); }
+    if (!g_dir[0]) { LOG("cheats: off (%s)", explicit_off ? "DM_CHEATS=off" : "neither DM_CHEATS nor DM_ROOT is set"); }
     else {   // for the main module the pass needs its base: the loader's g_mod tables them by name
         for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main") && !g_mod[i].nro) { g_main_mod = &g_mod[i]; break; }
         folder_flags();
@@ -1911,12 +1913,14 @@ void dm_cheats_exit(void) {
     unlink(p);
 }
 
-// ---------- the Mac cheats menu and panel (callers: front_mac.m; nothing else uses these) ----------
+// ---------- the Mac cheats menu and panel (callers: front_mac.m; on iOS the in-game menu's cheats page, CheatsPage.swift, through the same calls) ----------
 // Cheap accessors read straight from the shared state: the list itself is rebuilt only from the main thread (this
 // menu's own actions, and init on the Mac's main thread), and a VM pass mutates only its own cheat's dead / why / fails /
 // noted fields, the on / restore_once flags of a one-pass cheat, the never-decrease state, and (through the files queue)
 // <build>.enabled and the safe-mode flag when a one-pass cheat fired; the worst-case tear shows as one stale row in a
-// row rebuilt in that instant. Each accessor's meaning is in dm.h
+// row rebuilt in that instant. On iOS the page's calls run on the main thread too, while dm_cheats_init runs on the host's
+// preload thread: it names the folder just before load_all rebuilds the list there, and the menu's row (shown only with a
+// folder) can be opened in that instant; every accessor's index check keeps a row read then at worst empty. Each accessor's meaning is in dm.h
 
 int dm_cheats_found(void) { return atomic_load(&g_active) || g_ncheat > 0; }   // a file, of this build or another
 
