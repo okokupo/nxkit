@@ -92,6 +92,13 @@ private func gameMenuItems() -> [UIMenuElement] {
         }
     }
     if !placed { items.insert(UIMenu(options: .displayInline, children: [layout]), at: 0) }
+    // The cheats page (CheatsPage.swift): the Atmosphère .txt cheats of this build, their switches and 重新读取, as a block of its own after the settings, in the in-game menu only
+    // (never on the start screen). The row comes with the engine's cheats folder (hle_cheats.c dm_cheats_dir_path): empty until the host has read its switches, and with DM_CHEATS=off
+    if !engineText(dm_cheats_dir_path()).isEmpty {
+        let cheats = UIAction(title: "金手指") { _ in presentCheatsPage() }
+        cheats.subtitle = "导入的金手指文件（.txt）"
+        items.append(UIMenu(options: .displayInline, children: [cheats]))
+    }
     NSLog("[gameMenu] blocks %d", items.count)
     if PrewarmUpload.available {
         let upload = UIAction(title: PrewarmUpload.label, state: PrewarmUpload.enabled ? .on : .off) { _ in
@@ -256,6 +263,13 @@ private func comboSet(_ env: String, _ keys: [String]) {
 // overFullScreen: the game's view stays in place under the panel — a page sheet would scale it back, a full-screen presentation would take it out of the hierarchy
 private func presentComboPicker(_ m: LauncherModel, _ right: Bool) {
     let vc = DmHostingController(rootView: NavigationStack { ComboPickerView(m, right: right) })
+    vc.modalPresentationStyle = .overFullScreen
+    presentVC(vc)
+}
+
+// The cheats page (CheatsPage.swift) goes up the same way: over the game, in the game's orientation policy
+func presentCheatsPage() {
+    let vc = DmHostingController(rootView: NavigationStack { CheatsPageView() })
     vc.modalPresentationStyle = .overFullScreen
     presentVC(vc)
 }

@@ -301,7 +301,7 @@ void dm_cheats_present(void);         // Per presented frame (called from hle_os
 int dm_cheats_found(void);            // A cheat file is loaded (this build's, or another build's on DM_CHEATS_ANY_BUILD)
 int dm_cheats_ncheats(void);          // The loaded file's cheats, in file order
 const char *dm_cheats_build(void);    // This game's build ID, first 16 hex digits ("" when the main NSO has none)
-const char *dm_cheats_dir_path(void); // The cheats folder ("", when neither DM_CHEATS nor DM_ROOT is set: the menu's folder action is off)
+const char *dm_cheats_dir_path(void); // The cheats folder ("", when neither DM_CHEATS nor DM_ROOT is set or DM_CHEATS is off: the menu's folder action is off)
 int dm_cheats_nothers(void);          // The .txt files of other builds in the folder (the menu's disabled "another version" rows)
 const char *dm_cheats_other(int i);
 const char *dm_cheat_name_at(int i);
