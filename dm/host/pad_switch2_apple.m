@@ -687,7 +687,7 @@ static void s2_session_closed(S2Session *s) { [s teardown]; [g_sessions removeOb
     }
     S2Session *s = [[S2Session alloc] initWith:p pid:a.pid use:use];
     g_sessions[p.identifier] = s;
-    NSNumber *conn = ad[CBAdvertisementDataIsConnectableKey];
+    NSNumber *conn = ad[CBAdvertisementDataIsConnectable];
     LOG("[sw2] %s %s (rssi %d), connecting (its advertisement says %s)", use == S2_ADV_WAKE ? "woke:" : "pairing:", s2_kind(a.pid), rssi.intValue, conn ? ([conn boolValue] ? "connectable" : "not connectable") : "nothing about connectability");
     [c connectPeripheral:p options:[self connectOptions]];
     [s watchConnect];
