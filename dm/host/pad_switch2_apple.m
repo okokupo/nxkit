@@ -62,6 +62,12 @@ static void s2_rumble_limit(s2_haptic *v) { float lo = v->lf_amp / 1023.f, hi = 
 @property (nonatomic) int use;      // S2_ADV_PAIR, S2_ADV_TAKE or S2_ADV_WAKE: why it was connected
 @property (nonatomic) s2_pad *pad;
 @property (nonatomic) BOOL live;
+// A controller that has been asked for and is not connected yet: each advertisement of it asks again, and it is given up 8 s after its last advertisement
+- (void)watchConnect;
+- (BOOL)askAgain:(CBCentralManager *)c options:(NSDictionary<NSString *, id> *)opts;
+- (void)connected;
+- (void)failed:(NSError *)e;
+- (void)lost:(NSError *)e;
 @end
 
 static NSMutableDictionary<NSUUID *, S2Session *> *g_sessions;
@@ -109,11 +115,52 @@ static s2_pad *s2_pad_for(uint16_t pid) {   // a Joy-Con joins a pad that has th
     int16_t _mouseX, _mouseY; BOOL _mouseSeen, _mouseOn;   // _mouseOn: its mouse sensor is turned on (features)   // the mouse sensor's counters at the last report
     s2_hold _hold;   // the choosing gesture this Joy-Con holds now (s2_gesture)
     uint32_t _ivLogged;   // the report interval last logged
+    // _born: when this controller was first asked for; _asked: when connectPeripheral was last called for it; _seen: when it last advertised; _attempts: how many times asked; _closing: given up and cancelled
+    NSDate *_born, *_asked, *_seen; NSUInteger _attempts; BOOL _closing;
 }
 - (void)dealloc { if (_tick) dispatch_source_cancel(_tick); [self saveRest]; }
 - (instancetype)initWith:(CBPeripheral *)p pid:(uint16_t)pid use:(int)use {
-    if ((self = [super init])) { _peripheral = p; _pid = pid; _use = use; p.delegate = self; _queue = [NSMutableArray new]; s2_cal_default(&_cal[0]); s2_cal_default(&_cal[1]); }
+    if ((self = [super init])) { _peripheral = p; _pid = pid; _use = use; p.delegate = self; _queue = [NSMutableArray new]; s2_cal_default(&_cal[0]); s2_cal_default(&_cal[1]); _born = _asked = _seen = [NSDate date]; _attempts = 1; }
     return self;
+}
+// Asked for and not connected yet: checked every 2 s. As long as the controller keeps advertising it stays (askAgain asks again on each advertisement);
+// 8 s after its last advertisement, or after 120 s, the request is given up
+- (void)watchConnect {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (g_sessions[self.peripheral.identifier] != self || self.peripheral.state == CBPeripheralStateConnected || _closing) return;
+        if ([_seen timeIntervalSinceNow] > -8.0 && [_born timeIntervalSinceNow] > -120.0) { [self watchConnect]; return; }
+        _closing = YES;
+        LOG("[sw2] %s: connecting given up: %lu request(s) over %.1f s, its last advertisement %.1f s ago", s2_kind(self.pid), (unsigned long)_attempts, -[_born timeIntervalSinceNow], -[_seen timeIntervalSinceNow]);
+        [g_central cancelPeripheralConnection:self.peripheral];
+        s2_session_closed(self);
+    });
+}
+// Its advertisement while its connection is still pending: the first request stays pending and iOS does not repeat it, so it is asked for again, at most twice a second
+- (BOOL)askAgain:(CBCentralManager *)c options:(NSDictionary<NSString *, id> *)opts {
+    if (_closing || _peripheral.state == CBPeripheralStateConnected) return NO;
+    _seen = [NSDate date];
+    if ([_asked timeIntervalSinceNow] > -0.5) return YES;
+    _asked = [NSDate date]; _attempts++;
+    if (_attempts % 20 == 0) LOG("[sw2] %s: still connecting, %lu requests over %.1f s", s2_kind(_pid), (unsigned long)_attempts, -[_born timeIntervalSinceNow]);
+    [c connectPeripheral:_peripheral options:opts];
+    return YES;
+}
+- (void)connected {
+    LOG("[sw2] %s: connected on request %lu, %.1f s after it was first asked for", s2_kind(_pid), (unsigned long)_attempts, -[_born timeIntervalSinceNow]);
+    [self begin];
+}
+- (void)failed:(NSError *)e {
+    LOG("[sw2] %s: connect failed (%s %ld): %s", s2_kind(_pid), e.domain.UTF8String ?: "?", (long)e.code, e.localizedDescription.UTF8String ?: "unknown");
+    [self watchConnect];   // inside its advertising window this is not the end: its next advertisement asks again; the watch gives up when they stop
+}
+- (void)lost:(NSError *)e {
+    if (_closing) return;
+    if (!_handshaken && !e && [_born timeIntervalSinceNow] > -1.5) {   // the notice of a request cancelled before this one was made (the one that gave up): this one is still pending
+        LOG("[sw2] %s: a disconnect notice of an earlier request, ignored", s2_kind(_pid));
+        return;
+    }
+    LOG("[sw2] %s disconnected%s%s%s (code %ld, %.1f s after it was first asked for)", s2_kind(_pid), e ? ": " : "", e ? e.localizedDescription.UTF8String : "", _handshaken ? ", was in use" : ", never completed its handshake", (long)(e ? e.code : 0), -[_born timeIntervalSinceNow]);
+    s2_session_closed(self);
 }
 - (void)begin {
     [_peripheral discoverServices:nil];
@@ -608,10 +655,17 @@ static void s2_session_closed(S2Session *s) { [s teardown]; [g_sessions removeOb
     } else if (c.state == CBManagerStateUnauthorized) LOG("[sw2] Bluetooth is not allowed for this app (System Settings > Privacy & Security > Bluetooth)");
     else if (c.state == CBManagerStatePoweredOff) LOG("[sw2] Bluetooth is off");
 }
+- (NSDictionary *)connectOptions {
+#if TARGET_OS_OSX
+    return @{@"kCBConnectOptionRequiresLowLatency": @YES};   // the 15 ms connection interval (switch2_proto.h, sample times), not macOS's default 30 ms
+#else
+    return nil;   // untested with this private option on iOS
+#endif
+}
 - (void)centralManager:(CBCentralManager *)c didDiscoverPeripheral:(CBPeripheral *)p advertisementData:(NSDictionary<NSString *, id> *)ad RSSI:(NSNumber *)rssi {
     if (c != g_central) return;
     NSData *d = ad[CBAdvertisementDataManufacturerDataKey];
-    if (d.length < 18 || s2_u16(d.bytes) != S2_COMPANY_ID || g_sessions[p.identifier]) return;
+    if (d.length < 18 || s2_u16(d.bytes) != S2_COMPANY_ID) return;
     if (!_tried) { _tried = [NSMutableDictionary new]; _told = [NSMutableSet new]; }
     s2_advert a;
     if (!s2_advert_parse((const uint8_t *)d.bytes + 2, d.length - 2, &a)) {   // a vendor block in a shape this build cannot read (a firmware whose wake or pairing payload differs): naming it once is the only way a silent drop is ever seen
@@ -623,6 +677,8 @@ static void s2_session_closed(S2Session *s) { [s teardown]; [g_sessions removeOb
         if (![_told containsObject:p.identifier]) { [_told addObject:p.identifier]; LOG("[sw2] a %s woke for host %02x:%02x:%02x:%02x:%02x:%02x, this %s host %02x:%02x:%02x:%02x:%02x:%02x: left alone (hold its Sync button to pair it with this Mac)", s2_kind(a.pid), a.host[0], a.host[1], a.host[2], a.host[3], a.host[4], a.host[5], g_host_known ? "sentinel" : "unknown", g_host[0], g_host[1], g_host[2], g_host[3], g_host[4], g_host[5]); }
         return;
     }
+    S2Session *known = g_sessions[p.identifier];   // asked for already and not connected: ask again, the same session keeps the controller
+    if (known) { [known askAgain:c options:[self connectOptions]]; return; }
     if (_tried[p.identifier] && -[_tried[p.identifier] timeIntervalSinceNow] < 3) return;
     _tried[p.identifier] = [NSDate date];
     if (use == S2_ADV_TAKE && ![_told containsObject:p.identifier]) {
@@ -631,31 +687,19 @@ static void s2_session_closed(S2Session *s) { [s teardown]; [g_sessions removeOb
     }
     S2Session *s = [[S2Session alloc] initWith:p pid:a.pid use:use];
     g_sessions[p.identifier] = s;
-    LOG("[sw2] %s %s (rssi %d), connecting", use == S2_ADV_WAKE ? "woke:" : "pairing:", s2_kind(a.pid), rssi.intValue);
-#if TARGET_OS_OSX
-    NSDictionary *opts = @{@"kCBConnectOptionRequiresLowLatency": @YES};   // the 15 ms connection interval (switch2_proto.h, sample times), not macOS's default 30 ms
-#else
-    NSDictionary *opts = nil;   // untested with this private option on iOS
-#endif
-    [c connectPeripheral:p options:opts];
-    NSUUID *id = p.identifier; __weak CBCentralManager *wc = c; __weak S2Session *ws = s;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        S2Session *own = ws, *t = g_sessions[id];   // own: the session this timer was made for, if dm_switch2_stop has not let it go since
-        if (!own || t != own) return;   // a newer session may have taken the controller meanwhile: it has a timer of its own
-        if (own.peripheral.state != CBPeripheralStateConnected) { LOG("[sw2] connecting timed out"); [wc cancelPeripheralConnection:own.peripheral]; s2_session_closed(own); }
-    });
+    NSNumber *conn = ad[CBAdvertisementDataIsConnectableKey];
+    LOG("[sw2] %s %s (rssi %d), connecting (its advertisement says %s)", use == S2_ADV_WAKE ? "woke:" : "pairing:", s2_kind(a.pid), rssi.intValue, conn ? ([conn boolValue] ? "connectable" : "not connectable") : "nothing about connectability");
+    [c connectPeripheral:p options:[self connectOptions]];
+    [s watchConnect];
 }
-- (void)centralManager:(CBCentralManager *)c didConnectPeripheral:(CBPeripheral *)p { if (c != g_central) return; [g_sessions[p.identifier] begin]; }
+- (void)centralManager:(CBCentralManager *)c didConnectPeripheral:(CBPeripheral *)p { if (c != g_central) return; S2Session *s = g_sessions[p.identifier]; if (s) [s connected]; }
 - (void)centralManager:(CBCentralManager *)c didFailToConnectPeripheral:(CBPeripheral *)p error:(NSError *)e {
     if (c != g_central) return;
-    LOG("[sw2] connect failed: %s", e.localizedDescription.UTF8String ?: "unknown");
-    S2Session *s = g_sessions[p.identifier]; if (s) s2_session_closed(s);
+    S2Session *s = g_sessions[p.identifier]; if (s) [s failed:e]; else LOG("[sw2] connect failed: %s", e.localizedDescription.UTF8String ?: "unknown");
 }
 - (void)centralManager:(CBCentralManager *)c didDisconnectPeripheral:(CBPeripheral *)p error:(NSError *)e {
     if (c != g_central) return;
-    S2Session *s = g_sessions[p.identifier]; if (!s) return;
-    LOG("[sw2] %s disconnected%s%s", s2_kind(s.pid), e ? ": " : "", e ? e.localizedDescription.UTF8String : "");
-    s2_session_closed(s);
+    S2Session *s = g_sessions[p.identifier]; if (s) [s lost:e];
 }
 @end
 
