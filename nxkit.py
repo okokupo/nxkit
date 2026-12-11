@@ -205,6 +205,40 @@ def list_languages(path, codes, languages):
     p.write_bytes(b)
 
 
+def windows_aes():
+    """Windows has no CommonCrypto (dm/tools/aes.py loads it from macOS's libSystem): AES ECB / CBC decryption through Windows' own bcrypt.dll takes the place of aes.decrypt in this
+    process, for every reader that imports it (uepak: the key search and the index of an encrypted Unreal pak). Other systems keep the repository's module"""
+    if os.name != 'nt': return
+    import ctypes, types
+    b = ctypes.WinDLL('bcrypt'); VOID, U32, P = ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER
+    b.BCryptOpenAlgorithmProvider.argtypes = [P(VOID), ctypes.c_wchar_p, VOID, U32]
+    b.BCryptSetProperty.argtypes = [VOID, ctypes.c_wchar_p, ctypes.c_char_p, U32, U32]
+    b.BCryptGenerateSymmetricKey.argtypes = [VOID, P(VOID), VOID, U32, ctypes.c_char_p, U32, U32]
+    b.BCryptDecrypt.argtypes = [VOID, ctypes.c_char_p, U32, VOID, ctypes.c_char_p, U32, ctypes.c_char_p, U32, P(U32), U32]
+    def ok(r):
+        if r: raise ValueError(f'BCrypt status {r:#x}')
+    def decrypt(key, data, iv=None):
+        if len(key) not in (16, 24, 32) or len(data) % 16 or (iv is not None and len(iv) != 16): raise ValueError('invalid AES key, data or IV length')
+        h = VOID(); ok(b.BCryptOpenAlgorithmProvider(ctypes.byref(h), 'AES', None, 0))
+        try:
+            mode = 'ChainingModeECB' if iv is None else 'ChainingModeCBC'
+            ok(b.BCryptSetProperty(h, 'ChainingMode', mode.encode('utf-16-le') + b'\0\0', (len(mode) + 1) * 2, 0))
+            k = VOID(); ok(b.BCryptGenerateSymmetricKey(h, ctypes.byref(k), None, 0, key, len(key), 0))
+            try:
+                out, moved = ctypes.create_string_buffer(len(data)), U32(); ivb = ctypes.create_string_buffer(iv, 16) if iv is not None else None
+                ok(b.BCryptDecrypt(k, data, len(data), None, ivb, 16 if iv is not None else 0, out, len(data), ctypes.byref(moved), 0))
+                return out.raw[:moved.value]
+            finally: b.BCryptDestroyKey(k)
+        finally: b.BCryptCloseAlgorithmProvider(h, 0)
+    old = getattr(sys.modules.get('aes'), 'decrypt', None)
+    shim = types.ModuleType('aes'); shim.decrypt = decrypt; sys.modules['aes'] = shim   # what a later `from aes import decrypt` gets
+    for name in ('uepak', 'halley_pack'):   # a reader imported already holds the repository's decrypt under its own name
+        m = sys.modules.get(name)
+        if m is not None and old is not None:
+            for attr in ('decrypt', 'aes_decrypt'):
+                if getattr(m, attr, None) is old: setattr(m, attr, decrypt)
+
+
 def prepare(repo, commit, nsp_dir, keys, kit_zip, package=None, app_name=None, language=None, bundle_id=None, show_fps=True):
     """nxnative's main() (scripts/build_ipa_from_nsp.py) up to the first step that needs a Mac, then the kit. Returns the merge info (also saved as <id>_build/nxkit.json)"""
     B, gamemod, pg, nacp = load_nxnative(repo)
@@ -328,6 +362,17 @@ def prepare(repo, commit, nsp_dir, keys, kit_zip, package=None, app_name=None, l
     g = B.rewrite(py, repo, game / 'ExeFS', patched, env, logs, g, provisional) or g
     B.chain_header(py, repo, env, logs)
     if derived: B.provisional_prep(py, repo, env, logs, g)   # a9daba5c (upstream 6db3546b) has no refine_after_rewrite: the host charges the used memory it reports (hle_svc.c used_beside_heap); the profile keeps its mem_used
+    uedec = False
+    if gfx == 'nvn':   # as nxnative's main(): the Unreal shader code archives of the paks go into <version dir>/ue_shaders before the split reads them (decode_ue_shaders). profile_guess.py counts them off the extraction's RomFS, which this tree packs into RomFS.img, so src['ue_decode'] above (given the RomFS folder, which is not there) stays False. A game without such a pak runs nothing new
+        sys.path.insert(0, str(repo / 'dm/gfx/tools')); import uepak
+        ue_romfs = str(B.rfs.source(game))
+        uedec = bool(uepak.unreal_paks(ue_romfs, inline=False, mains=[game / 'ExeFS' / 'main']))   # the pak archives only, what the split's own check stops on; IoStore shader libraries stay as before
+    if uedec:
+        windows_aes()
+        B.PROG.add(1)
+        def no_mac(*a, **k): raise KitError("this game's Unreal shaders are Oodle-compressed or kept in IoStore libraries: decoding them needs a real Mac, which nxkit has none of")
+        B.build_mac_host = B.boot_mac = no_mac   # decode_ue_shaders reaches a host only for those; the LZ4 archives of Unreal Engine 4.26 and later (Little Nightmares III) are decoded by uepak.py itself
+        B.decode_ue_shaders(repo, {v: dirs[v] for v in sv}, pkg_ver, patched, work, env, logs, g)
     shader_profile = False   # a registered profile without committed shader tables: the split writes them into a shader-only working profile (as nxnative's main()), which the kit carries like a derived one
     if gfx == 'nvn':
         own = bool(provisional or derived)   # as nxnative's main(): the shader tables come from this build's split (provisional / derived); a registered profile's are checked otherwise
