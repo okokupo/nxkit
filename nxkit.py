@@ -239,10 +239,51 @@ def windows_aes():
                 if getattr(m, attr, None) is old: setattr(m, attr, decrypt)
 
 
+def windows_lzo2(env=None):
+    """nxkit (Windows): dm/gfx/tools/forge.py decodes the LZO1X chunks of Scimitar / Anvil .forge archives (version 27: Assassin's Creed III Remastered) through liblzo2, which its
+    lzo1x_decoder() looks for with ctypes.util.find_library('lzo2'): on Windows that is lzo2.dll on PATH. A 64-bit lzo2.dll is looked for as the file NXKIT_LZO2 names, then in
+    <home>/lib/lzo2.dll and beside nxkit.py (lib/lzo2.dll); its folder goes first on PATH, of this process and of the tools nxkit runs. Returns the DLL's path, '' without one:
+    a game with such archives then loses their shaders, which prepare reports after the split (shader_split.log)"""
+    if os.name != 'nt': return ''
+    import ctypes.util
+    cfg = json.loads(CONFIG.read_text()) if CONFIG.is_file() else {}
+    cands = [Path(os.environ['NXKIT_LZO2'])] if os.environ.get('NXKIT_LZO2') else []
+    cands += [Path(cfg['home']) / 'lib' / 'lzo2.dll'] if cfg.get('home') else []
+    cands += [HERE / 'lib' / 'lzo2.dll']
+    dll = next((p for p in cands if p.is_file()), None)
+    if dll is None:
+        found = ctypes.util.find_library('lzo2')
+        dll = Path(found) if found else None
+    if dll is None:
+        say("no lzo2.dll found (only a game with Scimitar / Anvil .forge archives needs one: Assassin's Creed III Remastered, The Ezio Collection, Immortals Fenyx Rising)")
+        return ''
+    if hasattr(os, 'add_dll_directory'): os.add_dll_directory(str(dll.parent))
+    for e in (os.environ, env):
+        if e is not None: e['PATH'] = str(dll.parent) + os.pathsep + e.get('PATH', '')
+    say(f'lzo2: {dll}')
+    return str(dll)
+
+
+def no_nro_capture(B):
+    """nxkit (Windows): nxnative's rewrite() ends in capture_nro: for an NRO its NRR registers and no file holds (dm/tools/nro_collect.py's missing.tsv) it builds the Mac host and boots
+    the game. There is no Mac here, so such an NRO is reported instead (the rewrite is kept: the next run reuses it)"""
+    orig = B.capture_nro
+    def capture_nro(py, repo, exe_dir, out, nro_dir, env, logs, g, provisional):
+        missing = Path(nro_dir) / 'missing.tsv'
+        rows = [l for l in missing.read_text().splitlines() if l.strip()] if missing.is_file() else []
+        optional = set(g.words('nro_optional', '')) if rows else set()   # a newer nxnative's profile key: the hashes of NROs the game does not need
+        if [l for l in rows if l.split('\t')[0] not in optional]:
+            raise KitError(f'{len(rows)} NRO(s) its NRR registers are in no file ({missing}): capturing one boots the game in the Mac host, which needs a real Mac; '
+                           'supply the NRO as a file, or list its SHA-256 in the profile key nro_optional')
+        return orig(py, repo, exe_dir, out, nro_dir, env, logs, g, provisional)
+    B.capture_nro = capture_nro
+
+
 def prepare(repo, commit, nsp_dir, keys, kit_zip, package=None, app_name=None, language=None, bundle_id=None, show_fps=True):
     """nxnative's main() (scripts/build_ipa_from_nsp.py) up to the first step that needs a Mac, then the kit. Returns the merge info (also saved as <id>_build/nxkit.json)"""
     B, gamemod, pg, nacp = load_nxnative(repo)
     BuildError = B.BuildError
+    if os.name == 'nt': no_nro_capture(B)   # nxkit: B.rewrite ends in capture_nro, which boots the game in the Mac host for an NRO its NRR registers and no file holds
     nsp_dir, keys = Path(nsp_dir).resolve(), Path(keys).resolve()
     if not nsp_dir.is_dir(): raise KitError(f'not a folder: {nsp_dir}')
     if not keys.is_file(): raise KitError(f'no such file: {keys}')
@@ -250,6 +291,7 @@ def prepare(repo, commit, nsp_dir, keys, kit_zip, package=None, app_name=None, l
     if not want_lang: raise KitError(f'unknown game language {language!r}')
     env = dict(os.environ); env.setdefault('USER', getpass.getuser()); env.setdefault('J', str(os.cpu_count() or 8))
     py = sys.executable
+    if os.name == 'nt': windows_lzo2(env)   # nxkit: Scimitar / Anvil .forge archives decode their LZO1X chunks through a 64-bit lzo2.dll; without it the split leaves their shaders out
 
     dump = B.pack_dump.is_dump(nsp_dir) and not B.files_with_suffix(nsp_dir, *B.PACKAGE_SUFFIXES)   # a dump folder (extracted game files) instead of NSPs
     if dump:
@@ -338,7 +380,13 @@ def prepare(repo, commit, nsp_dir, keys, kit_zip, package=None, app_name=None, l
     src = pg.build_sources(game / 'ExeFS', game / 'RomFS', g.words('modules'))
     gfx = src['graphics'][0]
     on = {'glslc_capture': gfx == 'nvn', 'vk_capture': gfx == 'vulkan', 'gl_capture': gfx == 'gl', 'ue_decode': gfx == 'nvn', 'oodle_packs': gfx == 'nvn', 'ue_legacy': gfx == 'nvn'}
-    mac = [why for k, why in NEEDS_MAC.items() if on[k] and src[k][0]]
+    capdir = os.environ.get('DM_GLSLC_CAPTURE', '')   # nxkit: the outputs (*.glslc) of a GLSLC capture made on a Mac elsewhere, which shader_split.py reads beside the RomFS (its DM_GLSLC_CAPTURE): the capture is the one Mac step a folder can stand in for
+    supplied = {'glslc_capture'} if capdir and src['glslc_capture'][0] else set()
+    if supplied:
+        if not sorted(Path(capdir).glob('*.glslc')): raise KitError(f'DM_GLSLC_CAPTURE names {capdir}, which holds no *.glslc output')
+        B.say(f'GLSLC capture: the outputs in {capdir} stand in for the Mac capture ({src["glslc_capture"][1]})')
+    if os.name == 'nt' and not (game / 'RomFS').is_dir(): B.say("[RED] the extraction has no RomFS folder (it is a RomFS.img): profile_guess.build_sources saw neither the RomFS nor the loose NROs' imports, so NEEDS_MAC is decided from main alone")   # nxkit: profile_guess.romfs_nro_imports walks a folder
+    mac = [why for k, why in NEEDS_MAC.items() if on[k] and src[k][0] and k not in supplied]
     if mac: raise KitError(f'this game can\'t be built without a real Mac: {"; ".join(mac)}')
     if gfx == 'gl': raise KitError('OpenGL games are not supported by nxkit yet (their GLSL is spread over the RomFS and main)')
 
@@ -385,12 +433,25 @@ def prepare(repo, commit, nsp_dir, keys, kit_zip, package=None, app_name=None, l
             g = gamemod.load(g.id)
             write_tables = shader_profile = True
         B.split_shaders(py, repo, [B.rfs.source(dirs[v]) for v in sv], [dirs[v] / 'ExeFS/main' for v in sv], work / 'shader/pkg', env, logs, g, own, None, write_tables=write_tables)
+        slog = logs / 'shader_split.log'   # nxkit: forge.py reports a missing liblzo2 one [RED] line per entry and the split goes on without those shaders
+        lzo = slog.read_text(errors='replace').count('LZO1X decoding needs liblzo2') if slog.is_file() else 0
+        if lzo: raise KitError(f'{lzo} Scimitar / Anvil archive entries were not decoded: no liblzo2 (a 64-bit lzo2.dll beside nxkit.py, see windows_lzo2; the lines are in {slog})')
     icon = next((d / 'icon.jpg' for d in (game, base) if (d / 'icon.jpg').exists()), None)
 
     # The kit: what the Mac steps read, without the game files
     B.PROG.stage('build kit')
     kit = work / 'kit'; B.rmtree(kit); kit.mkdir()
     shutil.copytree(patched, kit / 'patched')
+    tab = patched / 'nro.tsv'   # the NRO modules rewrite() rewrote beside the profile's (collect_nros): gen_embed.py packs them from this table, the host maps them at start (loader.c "NRO modules")
+    nros = [l.split('\t')[0] for l in tab.read_text().splitlines() if l and not l.startswith(('#', 'refused\t'))] if tab.is_file() else []
+    for n in nros:
+        fx = kit / 'patched' / f'{n}.fixups.tsv'
+        if not (fx.is_file() and (kit / 'patched' / f'{n}.patched.bin').is_file()): raise KitError(f'the rewritten NRO {n} is not in {patched} (nro.tsv lists it)')
+        hdr = dict(l[2:].split(maxsplit=1) for l in fx.read_text(encoding='utf-8').splitlines() if l.startswith('# ') and len(l[2:].split(maxsplit=1)) == 2)   # as gen_embed.py reads the header
+        try: far = int(hdr['PATCH_OFF'], 16) < 0 and int(hdr.get('BACK_LEN', '0'), 16)
+        except (KeyError, ValueError): far = False
+        if far: raise KitError(f'the rewritten NRO {n} has a back patch area (PATCH_OFF {hdr.get("PATCH_OFF")}, BACK_LEN {hdr.get("BACK_LEN")}): gen_embed.py cannot pack it (its NRO sections hold three pieces); report it upstream')
+    if nros: B.say(f'NRO modules in the kit: {", ".join(nros)} ({sum((kit / "patched" / f"{n}.patched.bin").stat().st_size for n in nros) / 2 ** 20:.1f} MB); the host loads them when the game asks (nn::ro), each found by its SHA-256')
     if derived or shader_profile: shutil.copytree(g.dir, kit / 'profile' / g.id)
     (kit / 'game/RomFS').mkdir(parents=True)
     for n in ('control.nacp',):
