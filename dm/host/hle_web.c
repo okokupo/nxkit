@@ -205,8 +205,20 @@ HLE_FORCE("_ZN2nn3web19ShowOfflineHtmlPageEPNS0_26OfflineHtmlPageReturnValueERKN
           Result, h_web_Offline, void *rv, const uint8_t *arg) {
     hle_bind_system_event(g_ev_web, 0); hle_clear_system_event(g_ev_web);
     web_start(arg, 1);
-    pthread_mutex_lock(&g_web_mu); int real = g_web_real; pthread_mutex_unlock(&g_web_mu);
-    if (!real) { web_return(NULL); LOG("web::ShowOfflineHtmlPage: no page shown (cut)"); return RES_FAIL; }
-    web_wait_end(); web_return(rv);
+    // nxkit: DM_WEB_PICK is the last URL of a chosen page end, for a launcher whose menu page this build cannot show (no html/ folder, or a web view that fails on this device):
+    // the stand-in ends the page at once with exit reason 3 and that URL, and the launcher goes on to what it chose (Assassin's Creed III Remastered: http://localhost/selectgame-2).
+    // A page that was shown ends as the player made it
+    const char *pick = getenv("DM_WEB_PICK"); int standin = pick && *pick && strlen(pick) < URL_SIZE;
+    pthread_mutex_lock(&g_web_mu);
+    int real = g_web_real;
+    if (!real && standin && g_web_state == 1) web_end_locked(3, pick);
+    pthread_mutex_unlock(&g_web_mu);
+    if (!real && !standin) { web_return(NULL); LOG("web::ShowOfflineHtmlPage: no page shown (cut)"); return RES_FAIL; }
+    web_wait_end();
+    pthread_mutex_lock(&g_web_mu);
+    if (standin && !g_web_real && g_web_state == 3) { g_web_reason = 3; snprintf(g_web_url, sizeof g_web_url, "%s", pick); real = 0; }
+    pthread_mutex_unlock(&g_web_mu);
+    if (!real) LOG("web::ShowOfflineHtmlPage: no page shown; the stand-in answers with exit reason 3 and last URL %s (DM_WEB_PICK)", pick);
+    web_return(rv);
     return RES_OK;
 }

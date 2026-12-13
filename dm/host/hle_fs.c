@@ -209,6 +209,14 @@ static const char *fwd_slashes(const char *p, char *buf, size_t n) {
 }
 static int norm_rest(const char *rest, char *out, size_t n);
 static const char *normalize_rest(const char *rest, char *out, size_t n);
+// nxkit: DM_FS_SUBDIRS (comma-separated folders of the RomFS root): a path the game gives without its folder is looked up under each when it is not there as given.
+// Scimitar titles (Assassin's Creed III Remastered) read their Wwise sound banks that way. Read once; every img_path call holds g_path_lock
+static char g_img_subdirs[128];
+static int img_subdirs(void) {
+    static int ready;
+    if (!ready) { ready = 1; const char *e = getenv("DM_FS_SUBDIRS"); if (e) snprintf(g_img_subdirs, sizeof g_img_subdirs, "%s", e); }
+    return g_img_subdirs[0] != 0;
+}
 static int rom_overlay_path(const mount_t *m, const char *rest, char *out, size_t n);
 // A path on an image mount: returns 1 with the mount in *mi and the entry in *k (-1 with errno set when there is none); 0 for a path on any other mount, or one an overlay folder (DM_ROMFS_OVERLAY) has, which then opens as a host file
 static int img_path(const char *p, int *mi, int64_t *k) {
@@ -220,7 +228,21 @@ static int img_path(const char *p, int *mi, int64_t *k) {
         char normed[1024]; const char *rest = normalize_rest(c + 1, normed, sizeof normed); *mi = i;
         if (!rest) { *k = -1; return 1; }
         char ov[1024]; if (g_mnt[i].overlay[0] && rom_overlay_path(&g_mnt[i], rest, ov, sizeof ov)) return 0;
-        *k = img_find(g_mnt[i].img, rest); return 1;
+        *k = img_find(g_mnt[i].img, rest);
+        if (*k < 0 && errno == ENOENT && img_subdirs()) {
+            int eno = errno;
+            const char *r = rest; while (*r == '/') r++;
+            for (const char *p = g_img_subdirs, *q; *p && *k < 0; p = q ? q + 1 : "") {
+                for (q = p; *q && *q != ','; q++);
+                size_t n = (size_t)(q - p);
+                if (!n) continue;
+                char sub[1200];
+                int len = snprintf(sub, sizeof sub, "%.*s/%s", (int)n, p, r);
+                if (len > 0 && len < (int)sizeof sub) *k = img_find(g_mnt[i].img, sub);
+            }
+            if (*k < 0) errno = eno;
+        }
+        return 1;
     }
     return 0;
 }
@@ -313,6 +335,29 @@ static Result mount_impl(const char *name, const char *dir, int ro, int txn, int
 static Result mount_save_ex(const char *name, const char *dir, int ro, int txn, int sync_user) { return mount_impl(name, dir, ro, txn, 1, 0, NULL, sync_user); }
 static Result mount_ex(const char *name, const char *dir, int ro, int txn) { return mount_impl(name, dir, ro, txn, 1, 0, NULL, -1); }
 static Result mount(const char *name, const char *dir, int ro) { return mount_impl(name, dir, ro, 0, 0, ro, NULL, -1); }
+// nxkit: a second name for a read-only game-files mount (DM_FS_GAME_MOUNT=1: Scimitar titles read their Wwise sound banks from game:, which is the RomFS that rom: is). Its own
+// table entry over the same image: mount_impl hands an existing entry the new name when a second name names the same folder (one name per backing), which would take rom: away.
+// The image is never closed (host_unmount keeps it for open handles), so sharing the pointer is safe. RES_OK, or the fs result MountRom gives for the name: 2-60 (in use),
+// 2-2 (the table is full), 2-1 (rom: is not mounted)
+static Result mount_alias(const char *alias, const char *name) {
+    PATH_LOCK(); pthread_mutex_lock(&g_lock);
+    int src = -1, taken = 0;
+    for (int i = 0; i < g_nmnt; i++) { if (src < 0 && mnt_named(&g_mnt[i], name)) src = i; if (mnt_named(&g_mnt[i], alias)) taken = 1; }
+    Result r = RES_OK; mount_t *m = NULL;
+    if (taken) r = RES_MOUNT_NAME_EXISTS;
+    else if (src < 0 || g_mnt[src].txn_root >= 0) r = RES_PATH_NOT_FOUND;
+    else if (g_nmnt >= MAX_MOUNT) r = RES_PATH_EXISTS;
+    else {
+        const mount_t *s = &g_mnt[src];
+        m = &g_mnt[g_nmnt++];
+        strlcpy(m->name, alias, sizeof m->name); strlcpy(m->dir, s->dir, sizeof m->dir); strlcpy(m->overlay, s->overlay, sizeof m->overlay); m->commit[0] = 0;
+        m->img = s->img; m->ro = s->ro; m->immutable = s->immutable; m->releasable = 0; m->released = 0; m->txn_root = -1; m->sync_user = -1;
+        atomic_store(&m->poison, 0); atomic_store(&m->work_gen, 0); atomic_fetch_add(&m->mount_gen, 1); atomic_store(&m->first_write_ns, 0);
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (m) LOG("fs mount %s: → %s (read-only, a second name of %s:%s)", alias, m->dir, name, m->overlay[0] ? ", overlay first" : "");
+    return r;
+}
 
 // Add-on content and cache storage under a name the game gives back. On Horizon Unmount releases the name and the next mount under it gets the target it names: Pokémon Friends'
 // AocVersionCheker mounts each add-on as "AVCtitle", reads its AocVersion/AocVersion_<label>.json and unmounts it, and Taiko no Tatsujin: Rhythm Festival's plugin mounts cache
@@ -636,7 +681,10 @@ static void log_ro_write(const char *path) {
 HLE_FORCE("_ZN2nn2fs22QueryMountRomCacheSizeEPm", "fsp-srv; rom reads the host directory directly, the cache gets only the minimum size", Result, h_fs_QueryRomCache, size_t *out) { *out = 0x1000; return RES_OK; }
 HLE_FORCE("_ZN2nn2fs8MountRomEPKcPvm", "fsp-srv; rom → host RomFS directory", Result, h_fs_MountRom, const char *name, void *cache, size_t sz) { dm_thread_service_request();
     (void)cache; (void)sz; char b[1024];
-    return mount_impl(name, envdir("DM_ROMFS", "romfs", b, sizeof b), 1, 0, 0, 1, getenv("DM_ROMFS_OVERLAY"), -1);
+    Result r = mount_impl(name, envdir("DM_ROMFS", "romfs", b, sizeof b), 1, 0, 0, 1, getenv("DM_ROMFS_OVERLAY"), -1);
+    const char *g = r == RES_OK && !strcmp(name, "rom") ? getenv("DM_FS_GAME_MOUNT") : NULL;   // nxkit: game: beside rom: (mount_alias)
+    if (g && *g && strcmp(g, "0")) mount_alias("game", "rom");
+    return r;
 }
 // Add-on content (DLC) RomFS: DM_AOC_DIR/<index>/, extracted from the player's DLC NSPs by the packing script; mounted read-only, using the directory index like rom.
 // The owned index list is reported by the aoc calls in hle_misc.c from the same directory; the game only mounts indices it was given, and a missing directory answers "target not found" (fs 2-1002, as on hardware without that DLC)

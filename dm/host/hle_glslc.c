@@ -14,6 +14,11 @@ static uint8_t (*glslc_compile)(void *);
 static void glslc_init(void) {
     if (!(glslc_compile = guest_sym("glslcCompile"))) die("glslcCompile missing");
     const char *dir = getenv("DM_GLSLC_CAPTURE");
+    static char abs[1200];   // nxkit: a relative DM_GLSLC_CAPTURE is under DM_TEMP (iOS: Documents/temp, which the Files app shows), so a bundled dm/env.txt can ask for a capture without the container's path
+    if (dir && *dir && *dir != '/') {
+        const char *tmp = getenv("DM_TEMP");
+        if (tmp && *tmp && snprintf(abs, sizeof abs, "%s/%s", tmp, dir) < (int)sizeof abs) dir = abs;
+    }
     if (dir && *dir) {
         capture_dir = dir;
         LOG("glslc: run-time compile outputs are saved to %s", dir);
