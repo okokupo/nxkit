@@ -132,6 +132,16 @@ def load_nxnative(repo):
             return out / 'nx_extract.exe'
         B.find_nx_extract = find_nx_extract
         B.find_nx_extract = find_nx_extract
+
+        def extract_html(nx, keys, dst, base, upd, logs, app, repo):   # nxkit: as B.extract_html (the program's offline HTML pages → <dst>/html/html<n>/, beside the RomFS, where the host looks: hle_web.c), without its key file; about 3 s
+            out, tmp = dst / 'html', dst / 'html.partial'
+            if out.is_dir(): return
+            B.rmtree(tmp); tmp.mkdir(parents=True)
+            B.run([nx, keys, base, upd or '-', tmp, '--html'] + B.extract_flags(app), logs / f'extract_html_{dst.name}.log')
+            tmp.replace(out)
+            pages = sum(1 for _ in out.rglob('*') if _.is_file())
+            B.say(f'{pages} offline HTML page files in {out}')
+        B.extract_html = extract_html
     return B, gamemod, pg, nacp
 
 
@@ -357,6 +367,7 @@ def prepare(repo, commit, nsp_dir, keys, kit_zip, package=None, app_name=None, l
     dirs = {}
     for v in versions:
         dirs[v] = (B.extract_dump(ex, v, (lambda b, u: u or b)(*picks[v]), app) if dump else B.extract(nx, keys, ex, v, *picks[v], logs, app, repo))   # a9daba5c: extract(nx, keys, ex, name, base, upd, logs, app, repo): no cmp_dir / g; the repo last
+        if not dump: B.extract_html(nx, keys, dirs[v], *picks[v], logs, app, repo)   # nxkit: the offline HTML pages beside the RomFS (the launcher menu page of Assassin's Creed III Remastered: without it the host answers RES_FAIL and the launcher aborts)
         u = picks[v][1]   # nxkit-d3 rolling cleanup: this version's update package is consumed by its own extract; the base is shared and freed after the loop
         if u and u.resolve().parent == (nsp_local / 'nsp'): B.say(f'extract done with {u.name}, freeing it'); u.unlink()
     for p in [fam['base']]:   # nxkit-d3 rolling cleanup: the base package is fully consumed by the extracts above
@@ -596,7 +607,7 @@ def build(repo, kit_dir, out_ipa):
 
 
 # ---- PC: merge the slim IPA with the game files ----
-def merge(slim, romfs, aoc, store, out, sysdata=None):
+def merge(slim, romfs, aoc, store, out, sysdata=None, work=None):
     """The slim IPA's entries (its stub RomFS left out), then the RomFS and the add-on content from the PC, as dm/ios/tools/pack_ipa.py packs them: Unix modes, names ending in
     a zip_store suffix stored, everything else deflated at level 6"""
     store = tuple(s.lower() for s in (store or '').split(':') if s)
@@ -628,7 +639,7 @@ def merge(slim, romfs, aoc, store, out, sysdata=None):
 
     with zipfile.ZipFile(slim) as zin, zipfile.ZipFile(tmp, 'w', allowZip64=True) as z:
         for info in zin.infolist():
-            if info.filename.startswith((APP + 'romfs/', APP + 'aoc/', SYSDATA)): continue
+            if info.filename.startswith((APP + 'romfs/', APP + 'aoc/', SYSDATA, APP + 'html/', APP + 'dm/env.txt')): continue   # nxkit: html/ and dm/env.txt are this build's (below)
             zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
             zi.create_system, zi.external_attr, zi.compress_type = info.create_system, info.external_attr, info.compress_type
             zi._compresslevel = 6   # py<3.13
@@ -644,6 +655,13 @@ def merge(slim, romfs, aoc, store, out, sysdata=None):
             with z.open(zi, 'w', force_zip64=rf.stat().st_size >= 1 << 31) as o, open(rf, 'rb') as f: shutil.copyfileobj(f, o, 16 << 20)
             say(f'romfs.img → archive ({rf.stat().st_size / 2 ** 30:.2f} GB)')
         elif rf: add_tree(z, romfs, APP + 'romfs/')
+        pages = rf.parent / 'html' if rf else None   # nxkit: the program's offline HTML pages (prepare: extract_html) → DmIOS.app/html/html<n>/, where hle_web.c looks beside the RomFS; a launcher's menu page without which it aborts
+        if pages and pages.is_dir():
+            add_tree(z, pages, APP + 'html/'); say(f'offline HTML pages → archive ({sum(1 for q in pages.rglob("*") if q.is_file())} files)')
+        env_txt = Path(work) / 'app_env.txt' if work else None   # nxkit: the bundle's own environment defaults (KEY=VALUE lines) → DmIOS.app/dm/env.txt, which main.m reads after Documents/env.txt
+        if env_txt and env_txt.is_file():
+            zi = zipfile.ZipInfo(APP + 'dm/env.txt', date_time=dos_time(env_txt)); zi.create_system, zi.external_attr, zi.compress_type = 3, 0o100644 << 16, zipfile.ZIP_DEFLATED
+            z.writestr(zi, env_txt.read_bytes()); say(f'dm/env.txt → archive ({env_txt}: {len(env_txt.read_text(encoding="utf-8").splitlines())} lines)')
         if aoc and Path(aoc).is_dir(): add_tree(z, aoc, APP + 'aoc/')
         if sysdata and Path(sysdata).is_dir(): add_tree(z, sysdata, SYSDATA); say(f'system data from {sysdata}')
     tmp.replace(out)
@@ -730,7 +748,7 @@ def game_cmd(a):
     info = prepare(repo, commit, a.nsp_dir, a.keys, kit_zip, a.package, a.app_name, a.language, a.bundle_id, not a.no_fps)
     encrypt(kit_zip, kit_enc, cfg['password']); kit_zip.unlink()
     say(f'encrypted build kit: {kit_enc.stat().st_size / 2 ** 20:.0f} MB')
-    cloud_ipa(cfg, home, kit_enc, tag, commit, lambda slim: merge(slim, info['romfs'], info['aoc'], info['zip_store'], a.out or info['ipa'], Path(info['work']) / 'sysdata'))
+    cloud_ipa(cfg, home, kit_enc, tag, commit, lambda slim: merge(slim, info['romfs'], info['aoc'], info['zip_store'], a.out or info['ipa'], Path(info['work']) / 'sysdata', Path(info['work'])))
     say(f'done: {a.out or info["ipa"]}')
     if not a.keep_extracted:
         say(f'deleting the extracted game files: {Path(info["work"]) / "extract"}'); B_rm(Path(info['work']) / 'extract')
